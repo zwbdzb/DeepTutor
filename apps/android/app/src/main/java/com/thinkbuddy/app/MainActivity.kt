@@ -64,7 +64,7 @@ import java.io.File
  *    dsh-Go 那种图标 + 标签 + 选中态。
  * 3. **手机专用 UI 放在 assets/mobile，通过 shouldInterceptRequest 注入到
  *    ``http://127.0.0.1:<frontendPort>/__thinkbuddy_mobile__/``**：与 Next
- *    standalone 同源，``/api/*`` 与 ``/ws`` 直接走 ``web/proxy.ts`` 的重写，
+ *    standalone 同源，``/api/…`` 与 ``/ws`` 直接走 ``web/proxy.ts`` 的重写，
  *    零 CORS 问题，也不用重新构建 1GB 运行时包。
  * 4. **登录门在引擎之前**：未登录只停在引导页，不下载/解压运行时；登录成功
  *    后才 ``EngineService.start()``。见 [TokengineAuth]。
