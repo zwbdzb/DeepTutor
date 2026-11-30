@@ -745,7 +745,6 @@ class MainActivity : AppCompatActivity() {
         fun logout() = runOnUiThread {
             TokengineAuth.logout(this@MainActivity)
             engineStarted = false
-            tokengineLoggedIn = false
             showLoginGate()
         }
 
