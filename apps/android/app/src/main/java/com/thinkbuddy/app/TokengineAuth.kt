@@ -101,6 +101,31 @@ object TokengineAuth {
     }
 
     /**
+     * 退出登录：删掉种子文件 + 清空 model_catalog 里的 api_key。
+     * 引擎下次启动时会发现没有可用 profile，回到未登录状态。
+     */
+    fun logout(context: Context) {
+        runCatching { seedFile(context).delete() }
+        val catalog = File(
+            RuntimeInstaller.homeDir(context),
+            "data/user/settings/model_catalog.json",
+        )
+        if (!catalog.isFile) return
+        runCatching {
+            val root = JSONObject(catalog.readText())
+            val profiles = root.optJSONObject("services")
+                ?.optJSONObject("llm")
+                ?.optJSONArray("profiles") ?: return@runCatching
+            for (i in 0 until profiles.length()) {
+                val p = profiles.optJSONObject(i) ?: continue
+                p.put("api_key", "")
+                p.put("models", org.json.JSONArray())
+            }
+            catalog.writeText(root.toString(2))
+        }
+    }
+
+    /**
      * 启动一次登录。回调均在后台线程发出，调用方需要自行切到主线程更新 UI。
      *
      * @param onAuthorize 拿到授权页 URL，调用方用系统浏览器打开

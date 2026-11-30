@@ -8,75 +8,121 @@
 </head>
 <body>
 
-<!-- ═══ 主界面：聊天 ═══ -->
-<section class="view active" id="view-chat">
+<!-- ═══ Tab 1：任务（聊天主页） ═══ -->
+<section class="view active" id="view-task">
 
-  <!-- 顶部细条：汉堡 + 标题 + 模型状态 -->
+  <!-- 顶部细条：汉堡 + 标题 + 云电脑 -->
   <div class="topbar">
     <button class="topbar-btn" id="sessionsBtn" aria-label="菜单">☰</button>
-    <div class="topbar-title">ThinkBuddy</div>
-    <div class="topbar-status"><i class="dot green"></i> <span id="connState">连接中…</span></div>
-  </div>
-
-  <!-- 消息列表（无消息时显示欢迎语） -->
-  <div class="messages" id="messages">
-    <div class="empty" id="emptyState">
-      <div class="empty-title">ThinkBuddy</div>
-      <div class="empty-sub">直接在下面输入，开始对话</div>
+    <div class="topbar-mid">
+      <div class="topbar-title">ThinkBuddy</div>
+      <div class="topbar-sub">☁ 本机 ›</div>
     </div>
   </div>
 
-  <!-- 底部输入框 -->
-  <div class="composer" id="composerBar">
+  <!-- 中央大字（无消息时） -->
+  <div class="hero" id="hero">
+    <div class="hero-text">ThinkBuddy，我帮你</div>
+  </div>
+
+  <!-- 消息列表 -->
+  <div class="messages hidden" id="messages"></div>
+
+  <!-- 底部输入框（含激活专家条） -->
+  <div class="composer">
+    <!-- 激活专家条（召唤了专家才显示） -->
+    <div class="expert-bar hidden" id="expertBar">
+      <span class="expert-avatar" id="expertAvatar">👤</span>
+      <span class="expert-name" id="expertName">专家</span>
+      <button class="expert-close" id="expertClose">×</button>
+    </div>
     <div class="composer-row">
-      <textarea id="input" rows="1" placeholder="给 ThinkBuddy 发消息…"></textarea>
+      <textarea id="input" rows="1" placeholder="发消息…"></textarea>
       <button class="composer-send" id="sendBtn" aria-label="发送">➤</button>
     </div>
     <div class="composer-foot">
-      <button id="stopBtn" class="text-btn hidden">停止生成</button>
+      <button id="stopBtn" class="text-btn hidden">停止</button>
       <button id="regenBtn" class="text-btn hidden">重生成</button>
     </div>
   </div>
+</section>
 
-  <div class="attach-preview hidden" id="attachPreview">
-    <img id="attachThumb" alt="附件预览">
-    <button class="attach-remove" id="attachRemove">×</button>
+<!-- ═══ Tab 2：发现（专家 + 技能） ═══ -->
+<section class="view" id="view-discover">
+  <div class="subbar">
+    <div class="subbar-title">发现</div>
+  </div>
+  <div class="discover-tabs">
+    <button class="discover-tab active" data-pane="experts">🎯 专家</button>
+    <button class="discover-tab" data-pane="skills">⚡ 技能</button>
+  </div>
+  <div class="scroll-body">
+    <div class="discover-pane" id="pane-experts">
+      <div class="discover-hint">点专家 → 立刻回到任务页并挂载 persona</div>
+      <div id="expertList" class="card-list"></div>
+    </div>
+    <div class="discover-pane hidden" id="pane-skills">
+      <div class="discover-hint">技能会随本轮对话一起发送（可多选）</div>
+      <div id="skillList" class="card-list"></div>
+    </div>
   </div>
 </section>
 
-<!-- ═══ 侧滑抽屉：历史对话 + Tokengine 账号 + 设置 ═══ -->
+<!-- ═══ Tab 3：我的 ═══ -->
+<section class="view" id="view-profile">
+  <div class="subbar">
+    <div class="subbar-title">我的</div>
+  </div>
+  <div class="scroll-body">
+    <!-- 账号卡片 -->
+    <div class="profile-card" id="profileCard">
+      <div class="profile-avatar">🔑</div>
+      <div class="profile-info">
+        <div class="profile-name" id="accountName">未登录</div>
+        <div class="profile-sub" id="accountSub">点击登录 Tokengine</div>
+      </div>
+      <span class="profile-chevron">›</span>
+    </div>
+
+    <!-- 偏好设置 -->
+    <div class="profile-section">偏好设置</div>
+    <div class="profile-list">
+      <button class="profile-item" id="prefsAppearance">🎨 外观 ›</button>
+      <button class="profile-item" id="prefsGeneral">⚙ 通用 ›</button>
+      <button class="profile-item" id="prefsHost">🖥 主机 ›</button>
+      <button class="profile-item" id="prefsAbout">ℹ 帮助与关于 ›</button>
+    </div>
+
+    <!-- 当前版本 -->
+    <div class="profile-section">关于</div>
+    <div class="profile-list">
+      <div class="profile-item static">版本 <span class="profile-value" id="versionLabel">—</span></div>
+    </div>
+
+    <!-- 退出登录 -->
+    <button class="logout-btn" id="logoutBtn">退出登录</button>
+    <div class="logout-hint">退出后回到登录界面</div>
+  </div>
+</section>
+
+<!-- ═══ 底部 Tab ═══ -->
+<nav class="tabbar">
+  <button class="tab active" data-tab="0"><span>💬</span><small>任务</small></button>
+  <button class="tab" data-tab="1"><span>🧭</span><small>发现</small></button>
+  <button class="tab" data-tab="2"><span>👤</span><small>我的</small></button>
+</nav>
+
+<!-- ═══ 侧滑抽屉（历史） ═══ -->
 <div class="drawer hidden" id="sessionDrawer">
   <div class="drawer-head">
     <div class="drawer-logo"><b>ThinkBuddy</b></div>
     <button class="drawer-close" id="closeDrawer" aria-label="关闭">×</button>
   </div>
-
   <button class="drawer-newchat" id="drawerNewChat">＋ 新对话</button>
-
-  <div class="drawer-search">
-    <span>🔍</span>
-    <input type="search" id="searchInput" placeholder="搜索历史对话">
-  </div>
-
+  <div class="drawer-search"><span>🔍</span><input type="search" id="searchInput" placeholder="搜索历史对话"></div>
   <div class="drawer-section-title">历史对话</div>
   <div class="drawer-list" id="sessionList">
     <div class="drawer-empty">暂无历史对话</div>
-  </div>
-
-  <div class="drawer-foot">
-    <!-- Tokengine 账号信息 -->
-    <button class="drawer-account" id="accountBtn">
-      <span class="account-avatar">🔑</span>
-      <span class="account-info">
-        <b id="accountName">未登录</b>
-        <small id="accountSub">点击登录 Tokengine</small>
-      </span>
-      <span class="account-chevron">›</span>
-    </button>
-    <!-- 设置入口 -->
-    <button class="drawer-settings" id="drawerSettingsBtn">
-      <span>⚙</span> 设置
-    </button>
   </div>
 </div>
 

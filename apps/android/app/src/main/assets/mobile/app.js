@@ -370,9 +370,10 @@
 
   // ── 发送消息 ────────────────────────────────────────────────────
   function appendMessage(role, text, imageUrl) {
-    // 首次发消息时隐藏欢迎空态
-    var empty = $('emptyState');
-    if (empty) empty.remove();
+    // 首次发消息：隐藏 hero 大字，显示消息列表
+    var hero = $('hero');
+    if (hero) hero.classList.add('hidden');
+    $('messages').classList.remove('hidden');
 
     var cls = role === 'user' ? 'msg user' : (role === 'system' ? 'msg system' : 'msg assistant');
     var node = el('div', cls);
@@ -495,11 +496,9 @@
     turnId = null;
     lastSeq = 0;
     $('messages').innerHTML = '';
-    // 恢复欢迎空态
-    var empty = el('div', 'empty');
-    empty.id = 'emptyState';
-    empty.innerHTML = '<div class="empty-title">ThinkBuddy</div><div class="empty-sub">直接在下面输入，开始对话</div>';
-    $('messages').appendChild(empty);
+    $('messages').classList.add('hidden');
+    // 回到 hero 大字
+    $('hero').classList.remove('hidden');
     $('regenBtn').classList.add('hidden');
   }
 
@@ -612,31 +611,35 @@
     toast('已切到出题模式，点发送即可');
   }
 
-  // ── 技能 / 专家 ─────────────────────────────────────────────────
+  // ── 技能 / 专家（发现页） ──────────────────────────────────────
   async function loadSkills() {
     loaded.skills = true;
     var data = await apiGet(['/api/skills/list', '/api/skills']);
     var box = $('skillList');
     box.innerHTML = '';
     var rows = arr(data && (data.skills || data.items || data));
-    if (!rows.length) { box.appendChild(el('div', 'empty', '暂无技能')); return; }
+    if (!rows.length) {
+      box.appendChild(el('div', 'drawer-empty', '暂无技能列表'));
+      return;
+    }
     rows.forEach(function (row) {
       var name = String(pick(row, 'name', 'id', 'slug') || '');
       if (!name) return;
-      var card = el('div', 'card');
-      card.dataset.name = name;
-      card.appendChild(el('div', 'card-title',
-        safeText(pick(row, 'display_name', 'title', 'label')) || name));
-      card.appendChild(el('div', 'card-desc',
-        safeText(pick(row, 'description', 'summary', 'desc')) || '点击选用'));
-      card.classList.toggle('selected', selectedSkills.indexOf(name) >= 0);
-      card.onclick = function () {
+      var title = safeText(pick(row, 'display_name', 'title', 'label')) || name;
+      var desc = safeText(pick(row, 'description', 'summary', 'desc')) || '点击选用';
+      var item = el('button', 'card-item');
+      item.type = 'button';
+      item.appendChild(el('span', 'card-icon', '⚡'));
+      var info = el('div', 'card-info');
+      info.appendChild(el('div', 'card-title', title));
+      info.appendChild(el('div', 'card-desc', desc));
+      item.appendChild(info);
+      item.onclick = function () {
         var at = selectedSkills.indexOf(name);
         if (at >= 0) selectedSkills.splice(at, 1); else selectedSkills.push(name);
-        card.classList.toggle('selected', at < 0);
-        updatePickerNote();
+        toast(selectedSkills.indexOf(name) >= 0 ? '已选：' + title : '已取消：' + title);
       };
-      box.appendChild(card);
+      box.appendChild(item);
     });
   }
 
@@ -646,38 +649,31 @@
     var box = $('expertList');
     box.innerHTML = '';
     var rows = arr(data && (data.personas || data.items || data));
-    if (!rows.length) { box.appendChild(el('div', 'empty', '暂无专家')); return; }
+    if (!rows.length) {
+      box.appendChild(el('div', 'drawer-empty', '暂无专家列表'));
+      return;
+    }
     rows.forEach(function (row) {
       var name = String(pick(row, 'name', 'id', 'slug') || '');
       if (!name) return;
-      var card = el('div', 'card');
-      card.appendChild(el('div', 'card-title',
-        safeText(pick(row, 'display_name', 'title', 'label')) || name));
-      card.appendChild(el('div', 'card-desc',
-        safeText(pick(row, 'description', 'summary', 'prompt', 'desc')) || '点击设为当前专家'));
-      card.classList.toggle('selected', selectedPersona === name);
-      card.onclick = function () {
-        selectedPersona = selectedPersona === name ? null : name;
-        box.querySelectorAll('.card').forEach(function (node) {
-          node.classList.toggle('selected', node.dataset.name === selectedPersona);
-        });
-        updatePickerNote();
+      var title = safeText(pick(row, 'display_name', 'title', 'label')) || name;
+      var desc = safeText(pick(row, 'description', 'summary', 'prompt', 'desc')) || '点击召唤此专家';
+      var item = el('button', 'card-item');
+      item.type = 'button';
+      item.appendChild(el('span', 'card-icon', '🎯'));
+      var info = el('div', 'card-info');
+      info.appendChild(el('div', 'card-title', title));
+      info.appendChild(el('div', 'card-desc', desc));
+      item.appendChild(info);
+      item.onclick = function () {
+        selectedPersona = name;
+        // 显示激活专家条，回任务页
+        $('expertName').textContent = title;
+        $('expertBar').classList.remove('hidden');
+        setTab(0);
+        toast('已召唤：' + title);
       };
-      card.dataset.name = name;
-      box.appendChild(card);
-    });
-  }
-
-  function updatePickerNote() {
-    var bits = [];
-    if (selectedPersona) bits.push('专家：' + selectedPersona);
-    if (selectedSkills.length) bits.push('技能：' + selectedSkills.join('、'));
-    $('pickerNote').textContent = bits.length ? bits.join('　·　') + '（本轮生效）' : '';
-  }
-
-  function syncChips() {
-    document.querySelectorAll('#capChips .chip').forEach(function (chip) {
-      chip.classList.toggle('active', chip.dataset.cap === activeCapability);
+      box.appendChild(item);
     });
   }
 
@@ -710,9 +706,19 @@
     else fallbackPicker();
   }
 
-  // 现在只有一个视图（聊天），setTab 仅为兼容原生桥。
-  function setTab(_index) {
-    activeTab = 0;
+  // 3 Tab 切换：0=任务 / 1=发现 / 2=我的
+  function setTab(index) {
+    activeTab = index;
+    document.querySelectorAll('.view').forEach(function (v, i) {
+      v.classList.toggle('active', i === index);
+    });
+    document.querySelectorAll('.tabbar .tab').forEach(function (t, i) {
+      t.classList.toggle('active', i === index);
+    });
+    if (index === 1) {
+      if (!loaded.experts) loadExperts();
+      if (!loaded.skills) loadSkills();
+    }
   }
 
   // ── 绑定 ────────────────────────────────────────────────────────
@@ -729,25 +735,54 @@
       loadSessions();
     };
     $('closeDrawer').onclick = function () { $('sessionDrawer').classList.add('hidden'); };
-    $('drawerSettingsBtn').onclick = function () {
-      $('sessionDrawer').classList.add('hidden');
-      if (window.ThinkBuddy && window.ThinkBuddy.openSettings) {
-        window.ThinkBuddy.openSettings();
+
+    // 底部 Tab
+    document.querySelectorAll('.tabbar .tab').forEach(function (btn) {
+      btn.onclick = function () { setTab(parseInt(btn.getAttribute('data-tab') || '0', 10)); };
+    });
+
+    // 发现页 tab 切换
+    document.querySelectorAll('.discover-tab').forEach(function (tab) {
+      tab.onclick = function () {
+        document.querySelectorAll('.discover-tab').forEach(function (t) { t.classList.remove('active'); });
+        tab.classList.add('active');
+        var pane = tab.getAttribute('data-pane');
+        $('pane-experts').classList.toggle('hidden', pane !== 'experts');
+        $('pane-skills').classList.toggle('hidden', pane !== 'skills');
+      };
+    });
+
+    // 激活专家条：× 关闭
+    $('expertClose').onclick = function () {
+      selectedPersona = null;
+      $('expertBar').classList.add('hidden');
+    };
+
+    // 我的页
+    $('profileCard').onclick = function () {
+      if (window.ThinkBuddy && window.ThinkBuddy.relogin) window.ThinkBuddy.relogin();
+      else toast('请在原生层登录 Tokengine');
+    };
+    $('prefsAppearance').onclick = function () {
+      if (window.ThinkBuddy && window.ThinkBuddy.openSettings) window.ThinkBuddy.openSettings();
+    };
+    $('prefsGeneral').onclick = function () {
+      if (window.ThinkBuddy && window.ThinkBuddy.openSettings) window.ThinkBuddy.openSettings();
+    };
+    $('prefsHost').onclick = function () {
+      if (window.ThinkBuddy && window.ThinkBuddy.openSettings) window.ThinkBuddy.openSettings();
+    };
+    $('prefsAbout').onclick = function () {
+      if (window.ThinkBuddy && window.ThinkBuddy.openSettings) window.ThinkBuddy.openSettings();
+    };
+    $('logoutBtn').onclick = function () {
+      if (window.ThinkBuddy && window.ThinkBuddy.logout) {
+        window.ThinkBuddy.logout();
       } else {
-        toast('请在原生层打开设置');
+        toast('请在原生层退出登录');
       }
     };
-    // 抽屉里的账号按钮 → 调原生 Tokengine 登录
-    $('accountBtn').onclick = function () {
-      $('sessionDrawer').classList.add('hidden');
-      if (window.ThinkBuddy && window.ThinkBuddy.relogin) {
-        window.ThinkBuddy.relogin();
-      } else {
-        toast('请在原生层登录 Tokengine');
-      }
-    };
-    // 启动时同步账号状态
-    syncAccountState();
+
     $('input').addEventListener('keydown', function (event) {
       if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); sendMessage(); }
     });
@@ -755,19 +790,12 @@
       this.style.height = 'auto';
       this.style.height = Math.min(this.scrollHeight, 110) + 'px';
     });
-    $('attachRemove').onclick = clearPendingPhoto;
 
-    // 原生桥不可用时的降级：用 <input type=file> 的本地 object URL。
-    var fallback = el('input');
-    fallback.type = 'file';
-    fallback.accept = 'image/*';
-    fallback.id = 'fallbackFile';
-    fallback.style.display = 'none';
-    fallback.onchange = function () {
-      var file = fallback.files && fallback.files[0];
-      if (file) onPhoto(URL.createObjectURL(file));
-    };
-    document.body.appendChild(fallback);
+    // 同步账号状态 + 版本号
+    syncAccountState();
+    if (window.ThinkBuddy && window.ThinkBuddy.version) {
+      $('versionLabel').textContent = window.ThinkBuddy.version();
+    }
   }
 
   // 暴露给原生 MainActivity 的 JS Bridge。

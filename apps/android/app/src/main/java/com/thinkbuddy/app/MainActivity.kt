@@ -738,6 +738,18 @@ class MainActivity : AppCompatActivity() {
         fun goToTab(index: Int) = runOnUiThread { switchToTab(index) }
 
         @android.webkit.JavascriptInterface
+        fun version(): String = BuildConfig.VERSION_NAME
+
+        @android.webkit.JavascriptInterface
+        // 「我的」页退出登录：清凭证 → 回登录门（不杀引擎，等下次登录再启）
+        fun logout() = runOnUiThread {
+            TokengineAuth.logout(this@MainActivity)
+            engineStarted = false
+            tokengineLoggedIn = false
+            showLoginGate()
+        }
+
+        @android.webkit.JavascriptInterface
         fun theme(): String = JSONObject().apply {
             put("primary", String.format("#%06X", 0xFFFFFF and palette.primary))
             put("bg", String.format("#%06X", 0xFFFFFF and palette.bg))
