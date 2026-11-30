@@ -1,11 +1,12 @@
-/* ThinkBuddy 手机端 UI —— 借鉴 dsh-Go 的原生观感：卡片、圆角、轻阴影、六套主题色。
-   主题变量由原生层 ThinkBuddy.theme() 注入，浅色/深色都从同一套变量走。 */
+/* ThinkBuddy 手机端 UI —— 按 DSH Go 截图重写：淡紫渐变背景、圆角胶囊、
+   顶部 pill、2×2 建议卡、底部输入胶囊、左侧抽屉。 */
 :root {
   --primary: #6366F1;
-  --bg: #F5F7FB;
+  --bg: #EEF0FB;
+  --bg-top: #E3E8F8;
   --surface: #FFFFFF;
-  --text: #0F172A;
-  --sub: #64748B;
+  --text: #1F2437;
+  --sub: #8A93A8;
   --divider: #E4E9F2;
   --user-bubble: #6366F1;
   --danger: #EF4444;
@@ -237,4 +238,168 @@ button { cursor: pointer; border: 0; background: none; color: inherit; }
   z-index: 50; max-width: 84%; padding: 9px 16px; border-radius: 999px;
   background: rgba(15, 23, 42, .92); color: #fff; font-size: 12px;
   text-align: center; pointer-events: none;
+}
+
+/* ═══ DSH Go 风格：对话首页 ═══ */
+#view-chat { background: linear-gradient(180deg, var(--bg-top) 0%, var(--bg) 40%, var(--bg) 100%); }
+
+/* 顶部 pill 栏（图1） */
+.topbar {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
+  padding: 10px 12px calc(10px + env(safe-area-inset-top));
+  background: transparent;
+}
+.topbar-round {
+  width: 42px; height: 42px; border-radius: 50%;
+  background: rgba(255,255,255,.85); font-size: 18px; color: var(--text);
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 2px 8px rgba(80,90,160,.08);
+}
+.topbar-pill {
+  height: 42px; padding: 0 14px; border-radius: 21px;
+  background: rgba(255,255,255,.85); display: flex; flex-direction: column;
+  align-items: flex-start; justify-content: center; min-width: 0;
+  box-shadow: 0 2px 8px rgba(80,90,160,.08);
+}
+.topbar-pill.grow { flex: 1; }
+.topbar-pill-title {
+  font-size: 13px; font-weight: 600; color: var(--text); line-height: 1.2;
+}
+.topbar-pill-title.ellipsis {
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  display: flex; align-items: center; gap: 6px;
+}
+.topbar-pill-sub {
+  font-size: 10px; color: var(--sub); display: flex; align-items: center; gap: 4px;
+}
+.topbar-pill-chevron { font-size: 12px; color: var(--sub); margin-left: 6px; }
+.dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+.dot.green { background: #10B981; }
+
+/* 首页空态（图1） */
+.home {
+  flex: 1 1 auto; display: flex; flex-direction: column; align-items: center;
+  padding: 40px 20px 20px; overflow-y: auto;
+}
+.home-greeting {
+  font-size: 34px; font-weight: 700; color: var(--text);
+  font-family: "STKaiti", "KaiTi", "PingFang SC", serif; letter-spacing: 2px;
+  margin-top: 20px;
+}
+.home-sub {
+  font-size: 15px; color: var(--sub); margin-top: 10px; letter-spacing: 1px;
+}
+.home-modes {
+  display: flex; gap: 14px; margin-top: 22px;
+}
+.mode-chip {
+  font-size: 13px; color: var(--sub); background: transparent;
+  display: flex; align-items: center; gap: 4px;
+}
+.mode-chip span { font-size: 10px; }
+.home-suggest {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 12px;
+  width: 100%; margin-top: 36px;
+}
+.suggest-card {
+  display: flex; align-items: center; gap: 10px;
+  padding: 16px 14px; border-radius: 16px;
+  background: rgba(255,255,255,.55); border: 1px solid rgba(255,255,255,.8);
+  text-align: left;
+}
+.suggest-icon {
+  width: 34px; height: 34px; border-radius: 10px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 15px; font-weight: 700; flex: 0 0 34px;
+}
+.suggest-text { font-size: 14px; color: var(--text); font-weight: 500; }
+.home-tip {
+  display: flex; align-items: center; gap: 6px;
+  width: 100%; margin-top: 26px; padding: 10px 4px;
+  font-size: 12px; color: var(--sub);
+}
+.home-tip-arrow { margin-left: auto; font-size: 18px; color: var(--sub); }
+
+/* 底部胶囊输入框（图1） */
+#view-chat .composer {
+  flex: 0 0 auto; padding: 8px 12px calc(10px + env(safe-area-inset-bottom));
+  background: transparent; border-top: 0;
+}
+.composer-row {
+  display: flex; align-items: center; gap: 10px;
+  background: rgba(255,255,255,.9); border-radius: 999px;
+  padding: 6px 6px 6px 14px; box-shadow: 0 4px 16px rgba(80,90,160,.1);
+}
+.composer-plus {
+  width: 32px; height: 32px; border-radius: 50%; font-size: 20px; color: var(--text);
+  display: flex; align-items: center; justify-content: center;
+}
+.composer-row textarea {
+  flex: 1; resize: none; max-height: 100px; min-height: 32px;
+  background: transparent; border: 0; font-size: 14px; color: var(--text);
+  padding: 6px 0; outline: none;
+}
+.composer-mic {
+  width: 36px; height: 36px; border-radius: 50%; font-size: 16px;
+  display: flex; align-items: center; justify-content: center;
+}
+.composer-foot {
+  display: flex; justify-content: space-between; padding: 4px 14px 0;
+  font-size: 10px; color: var(--sub);
+}
+
+/* ═══ DSH Go 风格：侧滑抽屉（图2） ═══ */
+.drawer {
+  position: absolute; inset: 0; z-index: 30;
+  background: var(--surface); display: flex; flex-direction: column;
+}
+.drawer-head {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between;
+  padding: calc(14px + env(safe-area-inset-top)) 16px 10px;
+}
+.drawer-logo { font-size: 18px; display: flex; align-items: center; gap: 6px; }
+.drawer-search {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
+  margin: 6px 16px 10px; padding: 10px 14px;
+  background: var(--bg); border-radius: 12px; color: var(--sub); font-size: 13px;
+}
+.drawer-search input { flex: 1; background: transparent; border: 0; outline: none; font-size: 13px; color: var(--text); }
+.drawer-tabs {
+  flex: 0 0 auto; display: flex; gap: 8px; padding: 4px 16px 12px;
+}
+.drawer-tab {
+  padding: 6px 14px; border-radius: 999px; font-size: 12px; color: var(--sub);
+  background: var(--bg);
+}
+.drawer-tab.active { background: var(--text); color: #fff; }
+/* 抽屉里的快捷功能：练习/技能/专家/拍照 */
+.drawer-quick {
+  flex: 0 0 auto; display: grid; grid-template-columns: repeat(4, 1fr);
+  gap: 8px; padding: 4px 16px 12px;
+}
+.drawer-quick-item {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  padding: 10px 4px; border-radius: 12px; background: var(--bg);
+  font-size: 20px; color: var(--text);
+}
+.drawer-quick-item span { font-size: 11px; color: var(--sub); }
+.drawer-list { flex: 1; overflow-y: auto; padding: 6px 16px; }
+.drawer-foot {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 10px;
+  padding: 12px 16px calc(14px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--divider);
+}
+.drawer-host {
+  flex: 1; display: flex; align-items: center; gap: 10px;
+  background: var(--bg); padding: 8px 12px; border-radius: 14px;
+}
+.host-icon { font-size: 18px; }
+.host-info { flex: 1; display: flex; flex-direction: column; }
+.host-info b { font-size: 13px; color: var(--text); }
+.host-info small { font-size: 10px; color: var(--sub); display: flex; align-items: center; gap: 4px; }
+.host-chevron { font-size: 12px; color: var(--sub); }
+.drawer-foot-btn {
+  width: 40px; height: 40px; border-radius: 50%; background: var(--bg);
+  font-size: 18px; color: var(--text);
+  display: flex; align-items: center; justify-content: center;
 }

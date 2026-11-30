@@ -8,43 +8,67 @@
 </head>
 <body>
 
-<!-- ═══ 1. 对话：chat / ask_questions / immersive_reading；只读消费 visualize / math_animator / video_lesson ═══ -->
+<!-- ═══ 1. 对话首页（DSH Go 风格：问候 + 2×2 建议卡 + 底部输入框） ═══ -->
 <section class="view active" id="view-chat">
-  <div class="subbar">
-    <button class="icon-btn" id="sessionsBtn" aria-label="会话列表">☰</button>
-    <div class="subbar-title" id="sessionTitle">新对话</div>
-    <button class="icon-btn" id="newChatBtn" aria-label="新对话">＋</button>
-  </div>
 
-  <div class="chip-row" id="capChips">
-    <button class="chip active" data-cap="chat">💬 对话</button>
-    <button class="chip" data-cap="ask_questions">🙋 被提问</button>
-    <button class="chip" data-cap="immersive_reading">📖 听读</button>
-    <button class="chip" data-cap="deep_question">🧪 出题</button>
-  </div>
+  <!-- 空首页（无消息时）：完全按图1 -->
+  <div class="home" id="homeScreen">
+    <div class="home-greeting" id="greetingTitle">早上好</div>
+    <div class="home-sub">今天想做点什么？</div>
 
-  <div class="picker-note" id="pickerNote"></div>
+    <div class="home-modes">
+      <button class="mode-chip">🔗 标准模式 <span>▾</span></button>
+      <button class="mode-chip">🛡 完全权限 <span>▾</span></button>
+    </div>
 
-  <div class="messages" id="messages">
-    <div class="welcome-card">
-      <div class="welcome-emoji">🎒</div>
-      <div class="welcome-title">开始一段学习</div>
-      <div class="welcome-sub">提问、刷题、听读短篇；可视化与视频课在这里只读查看。</div>
-      <div class="welcome-tags">
-        <span>对话</span><span>练习</span><span>技能</span><span>专家</span><span>拍照</span>
-      </div>
+    <div class="home-suggest">
+      <button class="suggest-card" data-prompt="看看工作区">
+        <span class="suggest-icon" style="background:#DBEAFE;color:#1D4ED8">📁</span>
+        <span class="suggest-text">看看工作区</span>
+      </button>
+      <button class="suggest-card" data-prompt="写个小脚本">
+        <span class="suggest-icon" style="background:#EDE9FE;color:#6D28D9">&lt;/&gt;</span>
+        <span class="suggest-text">写个小脚本</span>
+      </button>
+      <button class="suggest-card" data-prompt="新建项目">
+        <span class="suggest-icon" style="background:#FEF3C7;color:#B45309">▸_</span>
+        <span class="suggest-text">新建项目</span>
+      </button>
+      <button class="suggest-card" data-prompt="讲讲 Git">
+        <span class="suggest-icon" style="background:#E0F2FE;color:#0369A1">💡</span>
+        <span class="suggest-text">讲讲 Git</span>
+      </button>
+    </div>
+
+    <div class="home-tip">
+      <span>💡</span> 长按某个文件可以复制它的路径
+      <span class="home-tip-arrow">›</span>
     </div>
   </div>
 
-  <div class="composer">
-    <div class="attach-preview hidden" id="attachPreview">
-      <img id="attachThumb" alt="附件预览">
-      <button class="attach-remove" id="attachRemove">×</button>
-    </div>
+  <!-- 有消息后才显示的消息列表 -->
+  <div class="messages hidden" id="messages"></div>
+
+  <!-- 顶部栏（DSH Go 图1：汉堡 + 新对话卡 + 模型选择器 + 电话） -->
+  <div class="topbar">
+    <button class="topbar-round" id="sessionsBtn" aria-label="会话列表">☰</button>
+    <button class="topbar-pill" id="newChatBtn">
+      <span class="topbar-pill-title">新对话</span>
+      <span class="topbar-pill-sub"><i class="dot green"></i> 本机</span>
+    </button>
+    <button class="topbar-pill grow" id="modelPickerBtn">
+      <span class="topbar-pill-title ellipsis" id="modelName">AI/DeepSeek V4.1 …</span>
+      <span class="topbar-pill-chevron">▾</span>
+    </button>
+    <button class="topbar-round" aria-label="语音">📞</button>
+  </div>
+
+  <!-- 底部输入框（DSH Go 图1 胶囊形） -->
+  <div class="composer" id="composerBar">
     <div class="composer-row">
-      <button class="icon-btn" id="attachBtn" aria-label="添加图片">📎</button>
-      <textarea id="input" rows="1" placeholder="输入你的问题…"></textarea>
-      <button class="send-btn" id="sendBtn" aria-label="发送">➤</button>
+      <button class="composer-plus" id="attachBtn" aria-label="添加">＋</button>
+      <textarea id="input" rows="1" placeholder="给 ThinkBuddy 发消息…"></textarea>
+      <button class="composer-mic" id="sendBtn" aria-label="发送">🎤</button>
     </div>
     <div class="composer-foot">
       <span id="connState">连接中…</span>
@@ -55,15 +79,13 @@
     </div>
   </div>
 
-  <div class="drawer hidden" id="sessionDrawer">
-    <div class="drawer-head">
-      <span>会话</span><button class="icon-btn" id="closeDrawer">×</button>
-    </div>
-    <div class="drawer-list" id="sessionList"></div>
+  <div class="attach-preview hidden" id="attachPreview">
+    <img id="attachThumb" alt="附件预览">
+    <button class="attach-remove" id="attachRemove">×</button>
   </div>
 </section>
 
-<!-- ═══ 2. 练习：mastery_path / practice / question（手机端最高价值） ═══ -->
+<!-- ═══ 2. 练习 ═══ -->
 <section class="view" id="view-practice">
   <div class="subbar"><div class="subbar-title">练习</div><button class="icon-btn" id="practiceRefresh">↻</button></div>
   <div class="scroll-body">
@@ -72,16 +94,10 @@
       <div class="stat"><b>—</b><span>连续天数</span></div>
       <div class="stat"><b>—</b><span>掌握主题</span></div>
     </div>
-
     <div class="section-head">今日刷题 <span class="section-hint">碎片时间刷几题</span></div>
     <div id="practiceQueue" class="card-list"></div>
-
     <div class="section-head">掌握路径 <span class="section-hint">按主题推进</span></div>
     <div id="masteryTopics" class="card-list"></div>
-
-    <div class="readonly-note">
-      深度研究、深度求解、Co-Writer、命令行与 MCP 工具链属于桌面端能力，手机端不提供入口。
-    </div>
   </div>
 </section>
 
@@ -94,7 +110,7 @@
   </div>
 </section>
 
-<!-- ═══ 4. 专家（persona） ═══ -->
+<!-- ═══ 4. 专家 ═══ -->
 <section class="view" id="view-experts">
   <div class="subbar"><div class="subbar-title">专家</div><button class="icon-btn" id="expertsRefresh">↻</button></div>
   <div class="scroll-body">
@@ -119,6 +135,46 @@
     <p class="camera-tip">支持拍照解题、识别图形、文档分析等</p>
   </div>
 </section>
+
+<!-- ═══ 侧滑抽屉（DSH Go 图2：会话列表 + 底部主机/设置） ═══ -->
+<div class="drawer hidden" id="sessionDrawer">
+  <div class="drawer-head">
+    <div class="drawer-logo">🐋 <b>ThinkBuddy</b></div>
+    <button class="icon-btn" id="closeDrawer" aria-label="关闭">×</button>
+  </div>
+  <div class="drawer-search">
+    <span>🔍</span>
+    <input type="search" placeholder="搜索对话">
+  </div>
+  <div class="drawer-tabs">
+    <button class="drawer-tab active">全部</button>
+    <button class="drawer-tab">运行中</button>
+    <button class="drawer-tab">待确认</button>
+    <button class="drawer-tab">未读</button>
+  </div>
+
+  <!-- 快捷功能：技能 / 专家 / 拍照（底部 Tab 撤了之后从这里进） -->
+  <div class="drawer-quick">
+    <button class="drawer-quick-item" data-tab="1">📈<span>练习</span></button>
+    <button class="drawer-quick-item" data-tab="2">⚡<span>技能</span></button>
+    <button class="drawer-quick-item" data-tab="3">🎯<span>专家</span></button>
+    <button class="drawer-quick-item" data-tab="4">📷<span>拍照</span></button>
+  </div>
+
+  <div class="drawer-list" id="sessionList"></div>
+  <div class="drawer-foot">
+    <div class="drawer-host">
+      <span class="host-icon">📱</span>
+      <div class="host-info">
+        <b>本机</b>
+        <small><i class="dot green"></i> 运行中</small>
+      </div>
+      <span class="host-chevron">▾</span>
+    </div>
+    <button class="drawer-foot-btn" aria-label="全部应用">⠿</button>
+    <button class="drawer-foot-btn" id="drawerSettingsBtn" aria-label="设置">⚙</button>
+  </div>
+</div>
 
 <div class="toast hidden" id="toast"></div>
 

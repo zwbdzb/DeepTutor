@@ -485,8 +485,30 @@
     lastSeq = 0;
     $('sessionTitle').textContent = '新对话';
     $('messages').innerHTML = '';
-    $('messages').appendChild(el('div', 'empty', '开始一个新对话吧'));
+    $('messages').classList.add('hidden');
+    // DSH Go：新对话时回到首页空态（问候 + 建议卡）
+    var home = $('homeScreen');
+    if (home) home.classList.remove('hidden');
     $('regenBtn').classList.add('hidden');
+  }
+
+  // DSH Go：有消息时隐藏首页空态，显示消息列表
+  function showHome(home) {
+    home = home !== undefined ? home : !$('messages').querySelectorAll('.msg').length;
+    var homeEl = $('homeScreen');
+    if (!homeEl) return;
+    if (home) {
+      homeEl.classList.remove('hidden');
+      $('messages').classList.add('hidden');
+    } else {
+      homeEl.classList.add('hidden');
+      $('messages').classList.remove('hidden');
+    }
+    // 按时间更新问候
+    var hour = new Date().getHours();
+    var g = hour < 6 ? '夜深了' : hour < 11 ? '早上好' : hour < 14 ? '中午好' : hour < 18 ? '下午好' : '晚上好';
+    var gt = $('greetingTitle');
+    if (gt) gt.textContent = g;
   }
 
   // ── 练习：practice / question / mastery_path ────────────────────
@@ -740,6 +762,33 @@
       loadSessions();
     };
     $('closeDrawer').onclick = function () { $('sessionDrawer').classList.add('hidden'); };
+    // 抽屉里的快捷功能（练习/技能/专家/拍照）：点完关抽屉并切到对应视图
+    document.querySelectorAll('.drawer-quick-item').forEach(function (btn) {
+      btn.onclick = function () {
+        var tab = parseInt(btn.getAttribute('data-tab') || '0', 10);
+        $('sessionDrawer').classList.add('hidden');
+        setTab(tab);
+        if (tab === 0) showHome(false); else showHome(false);
+      };
+    });
+    $('drawerSettingsBtn').onclick = function () {
+      $('sessionDrawer').classList.add('hidden');
+      if (window.ThinkBuddy && window.ThinkBuddy.openSettings) {
+        window.ThinkBuddy.openSettings();
+      } else {
+        toast('请在原生层打开设置');
+      }
+    };
+    // DSH Go：建议卡 → 填进输入框并直接发送
+    document.querySelectorAll('.suggest-card').forEach(function (card) {
+      card.onclick = function () {
+        var prompt = card.getAttribute('data-prompt') || '';
+        $('input').value = prompt;
+        sendMessage();
+      };
+    });
+    // DSH Go：首页空态（按时间问候）
+    showHome(true);
     $('input').addEventListener('keydown', function (event) {
       if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); sendMessage(); }
     });

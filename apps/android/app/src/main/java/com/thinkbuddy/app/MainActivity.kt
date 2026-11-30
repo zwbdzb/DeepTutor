@@ -82,7 +82,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusText: TextView
     private lateinit var progress: ProgressBar
     private lateinit var loginButton: Button
-    private lateinit var skipButton: Button
     private lateinit var retryButton: Button
     private lateinit var settingsButton: Button
     private lateinit var logsButton: Button
@@ -303,11 +302,6 @@ class MainActivity : AppCompatActivity() {
         }
         launchScreen.addView(loginButton, fullWidthButtonParams(dp(16)))
 
-        skipButton = outlinedButton(getString(R.string.skip_login)).apply {
-            setOnClickListener { skipLogin() }
-        }
-        launchScreen.addView(skipButton, fullWidthButtonParams(dp(10)))
-
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -398,88 +392,52 @@ class MainActivity : AppCompatActivity() {
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT,
         ).apply {
-            topMargin = dp(56)
-            bottomMargin = dp(66)
+            // DSH Go：首页就是图1那个聊天对话框，底部不要 Tab 导航。
+            // 顶部 pill 栏、底部胶囊输入框、侧滑抽屉都由 H5 自绘（safe-area 内边距）。
         })
 
+        // 原生 topBar 不再挂到屏幕上（图1 的 pill 栏在 H5 里）；
+        // 但要先初始化 statusDot，render() 会用它切换引擎状态点的颜色。
         buildTopBar()
         buildBottomNav()
     }
 
+    /**
+     * DSH Go 改：原生顶部栏不再挂到屏幕上（图1 的 pill 栏由 H5 自绘）。
+     * 仍保留这个方法来初始化 statusDot —— render() 用它切换「引擎运行点」颜色，
+     * 该状态也通过抽屉底部的「本机 · 运行中」展示给用户。
+     */
     private fun buildTopBar() {
-        topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(palette.surface)
-            setPadding(dp(18), 0, dp(12), 0)
-            elevation = dp(2).toFloat()
-        }
-        topBar.addView(TextView(this).apply {
-            text = getString(R.string.app_name)
-            textSize = 18f
-            setTextColor(palette.text)
-            typeface = Typeface.create(typeface, Typeface.BOLD)
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        topBar = LinearLayout(this)
         statusDot = TextView(this).apply {
             text = "●"
             textSize = 11f
             setTextColor(palette.textSub)
-            setPadding(0, 0, dp(6), 0)
         }
-        topBar.addView(statusDot)
-        topBar.addView(TextView(this).apply {
-            text = getString(R.string.engine_local)
-            textSize = 11f
-            setTextColor(palette.textSub)
-        })
-        topBar.addView(Button(this).apply {
-            text = "⚙"
-            textSize = 17f
-            setAllCaps(false)
-            setBackgroundColor(Color.TRANSPARENT)
-            setTextColor(palette.textSub)
-            setPadding(dp(10), 0, dp(4), 0)
-            setOnClickListener { showSettings() }
-        })
-        mainScreen.addView(topBar, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            dp(56),
-        ).apply { gravity = Gravity.TOP })
     }
 
+    /**
+     * DSH Go：底部 Tab 导航不再显示。整个 App 就是图1那个聊天对话框。
+     * navContainer 仍保留为非挂屏容器，因为 render()/onBackPressed 还会调
+     * switchToTab(0)；这样调用链不崩、但屏幕上看不到 Tab。
+     */
     private fun buildBottomNav() {
         navContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(palette.surface)
-            elevation = dp(6).toFloat()
-            setPadding(dp(4), dp(6), dp(4), dp(6))
         }
         NAV_TABS.forEachIndexed { index, (icon, label) ->
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(dp(4), dp(4), dp(4), dp(2))
                 setOnClickListener { switchToTab(index) }
             }
-            item.addView(TextView(this).apply {
-                text = icon
-                textSize = 19f
-                gravity = Gravity.CENTER
-            })
-            item.addView(TextView(this).apply {
-                text = label
-                textSize = 11f
-                gravity = Gravity.CENTER
-                setPadding(0, dp(2), 0, 0)
-            })
+            item.addView(TextView(this).apply { text = icon })
+            item.addView(TextView(this).apply { text = label })
             navContainer.addView(item, LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
             ))
         }
-        mainScreen.addView(navContainer, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            dp(66),
-        ).apply { gravity = Gravity.BOTTOM })
+        // 不再 mainScreen.addView(navContainer, ...) —— 屏幕上不出现 Tab。
         switchToTab(0)
     }
 
@@ -583,7 +541,6 @@ class MainActivity : AppCompatActivity() {
         statusTitle.text = title
         statusText.text = message
         loginButton.visibility = if (showLogin) View.VISIBLE else View.GONE
-        skipButton.visibility = View.GONE
         retryButton.visibility = if (showRetry) View.VISIBLE else View.GONE
         logsButton.visibility = if (showLogs) View.VISIBLE else View.GONE
 
@@ -625,7 +582,6 @@ class MainActivity : AppCompatActivity() {
         statusText.text = getString(R.string.login_gate_hint)
         progress.visibility = View.GONE
         loginButton.visibility = View.VISIBLE
-        skipButton.visibility = View.VISIBLE
         retryButton.visibility = View.GONE
         logsButton.visibility = View.GONE
     }
@@ -636,23 +592,9 @@ class MainActivity : AppCompatActivity() {
         progress.visibility = View.VISIBLE
         progress.isIndeterminate = true
         loginButton.visibility = View.GONE
-        skipButton.visibility = View.VISIBLE
-        skipButton.text = getString(R.string.cancel)
-        skipButton.setOnClickListener { cancelLogin() }
-    }
-
-    private fun cancelLogin() {
-        TokengineAuth.cancel()
-        skipButton.text = getString(R.string.skip_login)
-        skipButton.setOnClickListener { skipLogin() }
-        // 从设置里发起的登录：取消后留在当前界面，不要把正在用的 App 推到登录门。
-        if (mainScreen.visibility == View.VISIBLE) return
-        showLoginGate()
     }
 
     private fun startTokengineLogin() {
-        skipButton.text = getString(R.string.cancel)
-        skipButton.setOnClickListener { cancelLogin() }
         showLoginProgress(getString(R.string.login_preparing))
         TokengineAuth.login(
             this,
@@ -668,8 +610,6 @@ class MainActivity : AppCompatActivity() {
             },
             onResult = { result ->
                 runOnUiThread {
-                    skipButton.text = getString(R.string.skip_login)
-                    skipButton.setOnClickListener { skipLogin() }
                     if (result.ok) {
                         toast(getString(R.string.login_success) + "（" + result.models + "）")
                         proceedAfterLogin()
@@ -702,16 +642,6 @@ class MainActivity : AppCompatActivity() {
         } else {
             EngineService.start(this)
         }
-    }
-
-    private fun skipLogin() {
-        engineStarted = true
-        showEngineOverlay(
-            getString(R.string.boot_skipped),
-            getString(R.string.boot_skipped_hint),
-            showProgress = true,
-        )
-        EngineService.start(this)
     }
 
     /**
@@ -886,21 +816,73 @@ class MainActivity : AppCompatActivity() {
 
     // ── 设置 / 日志 ───────────────────────────────────────────────
 
+    /**
+     * 设置首页：按 DSH Go 抽屉底部齿轮点开的样式 —— 一行一个分组入口，
+     * 右侧提示当前值，点进去看详情。六个分组：AI / 能力 / 外观 / 通用 / 主机 / 帮助与关于。
+     */
     private fun showSettings() {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+        }
+        content.addView(settingsRow("AI", getString(R.string.settings_ai_hint)) {
+            showSettingsAi()
+        })
+        content.addView(settingsRow("⚡", getString(R.string.settings_capability_hint)) {
+            toast("能力开关即将上线")
+        })
+        content.addView(settingsRow("🎨", getString(R.string.settings_appearance_hint)) {
+            showThemePicker()
+        })
+        content.addView(settingsRow("⚙", getString(R.string.settings_general_hint)) {
+            toast("通用设置即将上线")
+        })
+        content.addView(settingsRow("🖥", getString(R.string.settings_host_hint)) {
+            showSettingsHost()
+        })
+        content.addView(settingsRow("ℹ", getString(R.string.settings_about_hint)) {
+            showSettingsAbout()
+        })
+
+        AlertDialog.Builder(this)
+            .setTitle(R.string.settings)
+            .setView(ScrollView(this).apply { addView(content) })
+            .setNegativeButton(R.string.close, null)
+            .show()
+    }
+
+    private fun settingsRow(emoji: String, hint: String, onClick: () -> Unit): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            setOnClickListener { onClick() }
+            addView(TextView(this@MainActivity).apply {
+                text = emoji
+                textSize = 20f
+                layoutParams = LinearLayout.LayoutParams(dp(36), LinearLayout.LayoutParams.WRAP_CONTENT)
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = hint
+                textSize = 13f
+                setTextColor(palette.textSub)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "›"
+                textSize = 22f
+                setTextColor(palette.textSub)
+            })
+        }
+    }
+
+    /** 设置 → AI：选模型、温度。先把模型列表和 Tokengine 账号入口放这里。 */
+    private fun showSettingsAi() {
         val prefs = Prefs(this)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(10), dp(24), dp(10))
+            setPadding(dp(24), dp(12), dp(24), dp(12))
         }
-        content.addView(sectionLabel(getString(R.string.settings_appearance)))
-        content.addView(Button(this).apply {
-            text = getString(R.string.settings_theme) + "：" + THEME_NAMES[prefs.themeIndex]
-            setAllCaps(false)
-            setTextColor(palette.primary)
-            setBackgroundColor(Color.TRANSPARENT)
-            setOnClickListener { showThemePicker() }
-        })
-
         content.addView(sectionLabel(getString(R.string.settings_account)))
         content.addView(Button(this).apply {
             text = if (TokengineAuth.isLoggedIn(this@MainActivity)) {
@@ -913,7 +895,20 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.TRANSPARENT)
             setOnClickListener { startTokengineLogin() }
         })
+        AlertDialog.Builder(this)
+            .setTitle(R.string.settings_ai)
+            .setView(ScrollView(this).apply { addView(content) })
+            .setNegativeButton(R.string.close, null)
+            .show()
+    }
 
+    /** 设置 → 主机：运行时地址 + 引擎日志。 */
+    private fun showSettingsHost() {
+        val prefs = Prefs(this)
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(12), dp(24), dp(12))
+        }
         content.addView(sectionLabel(getString(R.string.settings_engine)))
         val runtimeUrl = EditText(this).apply {
             setText(prefs.runtimeUrl)
@@ -935,14 +930,37 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.TRANSPARENT)
             setOnClickListener { showLogs() }
         })
-
         AlertDialog.Builder(this)
-            .setTitle(R.string.settings)
+            .setTitle(R.string.settings_host)
             .setView(ScrollView(this).apply { addView(content) })
             .setPositiveButton(R.string.save) { _, _ ->
                 prefs.runtimeUrl = runtimeUrl.text.toString().trim()
             }
-            .setNegativeButton(R.string.cancel, null)
+            .setNegativeButton(R.string.close, null)
+            .show()
+    }
+
+    /** 设置 → 帮助与关于：版本号 + 开源许可占位。 */
+    private fun showSettingsAbout() {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(12), dp(24), dp(12))
+        }
+        content.addView(TextView(this).apply {
+            text = "版本：" + BuildConfig.VERSION_NAME
+            textSize = 13f
+            setTextColor(palette.text)
+            setPadding(0, dp(8), 0, dp(8))
+        })
+        content.addView(TextView(this).apply {
+            text = "ThinkBuddy 本地引擎版\n与 DeepTutor 同源，跑在手机上的 Linux 运行时里。"
+            textSize = 12f
+            setTextColor(palette.textSub)
+        })
+        AlertDialog.Builder(this)
+            .setTitle(R.string.settings_about)
+            .setView(ScrollView(this).apply { addView(content) })
+            .setPositiveButton(R.string.close, null)
             .show()
     }
 
