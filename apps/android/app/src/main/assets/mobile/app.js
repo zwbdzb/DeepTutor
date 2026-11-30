@@ -122,6 +122,20 @@
 
   function setConn(text) { $('connState').textContent = text; }
 
+  // 抽屉里的 Tokengine 账号状态
+  function syncAccountState() {
+    var logged = (hasBridge() && window.ThinkBuddy.isLoggedIn) ? window.ThinkBuddy.isLoggedIn() : false;
+    var nameEl = $('accountName'), subEl = $('accountSub');
+    if (!nameEl || !subEl) return;
+    if (logged) {
+      nameEl.textContent = '已登录';
+      subEl.textContent = '点击重新登录';
+    } else {
+      nameEl.textContent = '未登录';
+      subEl.textContent = '点击登录 Tokengine';
+    }
+  }
+
   // ── WebSocket（/ws v2.0） ───────────────────────────────────────
   function wsSend(payload) {
     if (!ws || ws.readyState !== 1) { toast('连接未就绪，正在重连…'); connect(); return false; }
@@ -174,8 +188,6 @@
       case 'session_meta': {
         var sid = ev.session_id || frame.session_id || meta.session_id;
         if (sid) { sessionId = sid; }
-        var title = pick(meta, 'title', 'session_title') || pick(ev, 'title');
-        if (title) $('sessionTitle').textContent = safeText(title);
         if (!loaded.sessions) { loaded.sessions = true; loadSessions(); }
         break;
       }
@@ -237,24 +249,20 @@
 
   function ensureAssistant() {
     if (assistantNode && assistantNode.isConnected) return assistantNode;
-    var wrap = el('div', 'msg');
-    var inner = el('div', 'msg-inner');
-    inner.appendChild(el('div', 'msg-role', 'ThinkBuddy'));
-    var body = el('div', 'msg-body');
-    inner.appendChild(body);
-    wrap.appendChild(inner);
-    $('messages').appendChild(wrap);
-    assistantNode = wrap;
-    return wrap;
+    // 首次回复时清掉欢迎空态
+    var empty = $('emptyState');
+    if (empty) empty.remove();
+    var node = el('div', 'msg assistant');
+    $('messages').appendChild(node);
+    assistantNode = node;
+    return node;
   }
 
   function appendAssistant(text, muted) {
     if (!text) return;
-    var wrap = ensureAssistant();
-    var body = wrap.querySelector('.msg-body');
-    var line = el('div', muted ? 'tool-card' : '', text);
-    body.appendChild(line);
-    if (muted) line.style.opacity = '.7';
+    var node = ensureAssistant();
+    node.appendChild(document.createTextNode(text));
+    if (muted) node.style.opacity = '.7';
     scrollBottom();
   }
 
@@ -362,17 +370,21 @@
 
   // ── 发送消息 ────────────────────────────────────────────────────
   function appendMessage(role, text, imageUrl) {
-    var wrap = el('div', 'msg' + (role === 'user' ? ' user' : ''));
-    var inner = el('div', 'msg-inner');
+    // 首次发消息时隐藏欢迎空态
+    var empty = $('emptyState');
+    if (empty) empty.remove();
+
+    var cls = role === 'user' ? 'msg user' : (role === 'system' ? 'msg system' : 'msg assistant');
+    var node = el('div', cls);
     if (imageUrl) {
       var img = el('img');
       img.src = imageUrl;
-      inner.appendChild(img);
+      node.appendChild(img);
     }
-    if (text) inner.appendChild(el('div', '', text));
-    wrap.appendChild(inner);
-    $('messages').appendChild(wrap);
+    if (text) node.appendChild(document.createTextNode(text));
+    $('messages').appendChild(node);
     scrollBottom();
+    return node;
   }
 
   async function toAttachment(url) {
@@ -466,7 +478,6 @@
     var data = await apiGet(['/api/sessions/' + encodeURIComponent(id)]);
     if (!data) { toast('加载会话失败'); return; }
     sessionId = id;
-    $('sessionTitle').textContent = safeText(pick(data, 'title', 'name')) || '对话';
     $('messages').innerHTML = '';
     var messages = arr(data.messages || (data.session && data.session.messages) || data.items);
     messages.forEach(function (message) {
@@ -483,32 +494,13 @@
     sessionId = null;
     turnId = null;
     lastSeq = 0;
-    $('sessionTitle').textContent = '新对话';
     $('messages').innerHTML = '';
-    $('messages').classList.add('hidden');
-    // DSH Go：新对话时回到首页空态（问候 + 建议卡）
-    var home = $('homeScreen');
-    if (home) home.classList.remove('hidden');
+    // 恢复欢迎空态
+    var empty = el('div', 'empty');
+    empty.id = 'emptyState';
+    empty.innerHTML = '<div class="empty-title">ThinkBuddy</div><div class="empty-sub">直接在下面输入，开始对话</div>';
+    $('messages').appendChild(empty);
     $('regenBtn').classList.add('hidden');
-  }
-
-  // DSH Go：有消息时隐藏首页空态，显示消息列表
-  function showHome(home) {
-    home = home !== undefined ? home : !$('messages').querySelectorAll('.msg').length;
-    var homeEl = $('homeScreen');
-    if (!homeEl) return;
-    if (home) {
-      homeEl.classList.remove('hidden');
-      $('messages').classList.add('hidden');
-    } else {
-      homeEl.classList.add('hidden');
-      $('messages').classList.remove('hidden');
-    }
-    // 按时间更新问候
-    var hour = new Date().getHours();
-    var g = hour < 6 ? '夜深了' : hour < 11 ? '早上好' : hour < 14 ? '中午好' : hour < 18 ? '下午好' : '晚上好';
-    var gt = $('greetingTitle');
-    if (gt) gt.textContent = g;
   }
 
   // ── 练习：practice / question / mastery_path ────────────────────
@@ -564,9 +556,7 @@
           progress !== '' ? ('掌握度 ' + progress) : '点击进入对话继续学习'));
         card.onclick = function () {
           activeCapability = CAPABILITIES.chat;
-          syncChips();
           $('input').value = '继续学习主题：' + safeText(pick(topic, 'title', 'name', 'topic'));
-          goTab(0);
         };
         topicsBox.appendChild(card);
       });
@@ -618,9 +608,7 @@
    */
   function startQuestionTurn() {
     activeCapability = 'deep_question';
-    syncChips();
     $('input').value = '根据我最近的学习内容出 5 道题，难度中等，每题给出答案与考点。';
-    goTab(0);
     toast('已切到出题模式，点发送即可');
   }
 
@@ -693,30 +681,17 @@
     });
   }
 
-  // ── 拍照 ────────────────────────────────────────────────────────
+  // ── 拍照 / 图片选择 ────────────────────────────────────────────
   function onPhoto(url) {
-    pendingPhoto = null;
-    var preview = $('photoPreview');
-    preview.src = url;
-    preview.classList.remove('hidden');
-    $('cameraPlaceholder').classList.add('hidden');
-    $('sendPhotoBtn').classList.remove('hidden');
-    $('sendPhotoBtn').dataset.url = url;
+    pendingPhoto = url;
+    $('attachThumb').src = url;
+    $('attachPreview').classList.remove('hidden');
+    toast('图片已加入输入区，补充文字后发送');
   }
 
   function clearPendingPhoto() {
     pendingPhoto = null;
     $('attachPreview').classList.add('hidden');
-  }
-
-  function usePhotoInChat() {
-    var url = $('sendPhotoBtn').dataset.url;
-    if (!url) return;
-    pendingPhoto = url;
-    $('attachThumb').src = url;
-    $('attachPreview').classList.remove('hidden');
-    goTab(0);
-    toast('图片已加入输入区，补充文字后发送');
   }
 
   function fallbackPicker() {
@@ -735,20 +710,9 @@
     else fallbackPicker();
   }
 
-  // ── Tab 切换（原生导航会调用 window.__tb.setTab） ────────────────
-  function setTab(index) {
-    activeTab = index;
-    var views = document.querySelectorAll('.view');
-    for (var i = 0; i < views.length; i++) views[i].classList.toggle('active', i === index);
-    if (index === 1 && !loaded.practice) loadPractice();
-    if (index === 2 && !loaded.skills) loadSkills();
-    if (index === 3 && !loaded.experts) loadExperts();
-    if (index === 0 && !loaded.sessions) { loaded.sessions = true; loadSessions(); }
-  }
-
-  function goTab(index) {
-    setTab(index);
-    if (hasBridge() && window.ThinkBuddy.goToTab) window.ThinkBuddy.goToTab(index);
+  // 现在只有一个视图（聊天），setTab 仅为兼容原生桥。
+  function setTab(_index) {
+    activeTab = 0;
   }
 
   // ── 绑定 ────────────────────────────────────────────────────────
@@ -756,21 +720,15 @@
     $('sendBtn').onclick = sendMessage;
     $('stopBtn').onclick = stopTurn;
     $('regenBtn').onclick = regenerate;
-    $('newChatBtn').onclick = newChat;
+    $('drawerNewChat').onclick = function () {
+      $('sessionDrawer').classList.add('hidden');
+      newChat();
+    };
     $('sessionsBtn').onclick = function () {
       $('sessionDrawer').classList.remove('hidden');
       loadSessions();
     };
     $('closeDrawer').onclick = function () { $('sessionDrawer').classList.add('hidden'); };
-    // 抽屉里的快捷功能（练习/技能/专家/拍照）：点完关抽屉并切到对应视图
-    document.querySelectorAll('.drawer-quick-item').forEach(function (btn) {
-      btn.onclick = function () {
-        var tab = parseInt(btn.getAttribute('data-tab') || '0', 10);
-        $('sessionDrawer').classList.add('hidden');
-        setTab(tab);
-        if (tab === 0) showHome(false); else showHome(false);
-      };
-    });
     $('drawerSettingsBtn').onclick = function () {
       $('sessionDrawer').classList.add('hidden');
       if (window.ThinkBuddy && window.ThinkBuddy.openSettings) {
@@ -779,16 +737,17 @@
         toast('请在原生层打开设置');
       }
     };
-    // DSH Go：建议卡 → 填进输入框并直接发送
-    document.querySelectorAll('.suggest-card').forEach(function (card) {
-      card.onclick = function () {
-        var prompt = card.getAttribute('data-prompt') || '';
-        $('input').value = prompt;
-        sendMessage();
-      };
-    });
-    // DSH Go：首页空态（按时间问候）
-    showHome(true);
+    // 抽屉里的账号按钮 → 调原生 Tokengine 登录
+    $('accountBtn').onclick = function () {
+      $('sessionDrawer').classList.add('hidden');
+      if (window.ThinkBuddy && window.ThinkBuddy.relogin) {
+        window.ThinkBuddy.relogin();
+      } else {
+        toast('请在原生层登录 Tokengine');
+      }
+    };
+    // 启动时同步账号状态
+    syncAccountState();
     $('input').addEventListener('keydown', function (event) {
       if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); sendMessage(); }
     });
@@ -796,23 +755,7 @@
       this.style.height = 'auto';
       this.style.height = Math.min(this.scrollHeight, 110) + 'px';
     });
-    $('attachBtn').onclick = function () { goTab(4); };
     $('attachRemove').onclick = clearPendingPhoto;
-
-    document.querySelectorAll('#capChips .chip').forEach(function (chip) {
-      chip.onclick = function () {
-        activeCapability = chip.dataset.cap;
-        syncChips();
-        toast('已切换：' + chip.textContent.trim());
-      };
-    });
-
-    $('practiceRefresh').onclick = function () { loaded.practice = false; loadPractice(); };
-    $('skillsRefresh').onclick = function () { loaded.skills = false; loadSkills(); };
-    $('expertsRefresh').onclick = function () { loaded.experts = false; loadExperts(); };
-    $('takePhotoBtn').onclick = takePhoto;
-    $('pickImageBtn').onclick = pickImage;
-    $('sendPhotoBtn').onclick = usePhotoInChat;
 
     // 原生桥不可用时的降级：用 <input type=file> 的本地 object URL。
     var fallback = el('input');
@@ -833,13 +776,12 @@
     onPhoto: onPhoto,
     toast: toast,
     refresh: function () {
-      loaded.practice = loaded.skills = loaded.experts = loaded.sessions = false;
-      setTab(activeTab);
+      loaded.sessions = false;
+      syncAccountState();
     }
   };
 
   applyTheme();
   bind();
-  setTab(0);
   connect();
 })();

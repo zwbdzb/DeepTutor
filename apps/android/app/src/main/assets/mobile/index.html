@@ -8,74 +8,33 @@
 </head>
 <body>
 
-<!-- ═══ 1. 对话首页（DSH Go 风格：问候 + 2×2 建议卡 + 底部输入框） ═══ -->
+<!-- ═══ 主界面：聊天 ═══ -->
 <section class="view active" id="view-chat">
 
-  <!-- 空首页（无消息时）：完全按图1 -->
-  <div class="home" id="homeScreen">
-    <div class="home-greeting" id="greetingTitle">早上好</div>
-    <div class="home-sub">今天想做点什么？</div>
-
-    <div class="home-modes">
-      <button class="mode-chip">🔗 标准模式 <span>▾</span></button>
-      <button class="mode-chip">🛡 完全权限 <span>▾</span></button>
-    </div>
-
-    <div class="home-suggest">
-      <button class="suggest-card" data-prompt="看看工作区">
-        <span class="suggest-icon" style="background:#DBEAFE;color:#1D4ED8">📁</span>
-        <span class="suggest-text">看看工作区</span>
-      </button>
-      <button class="suggest-card" data-prompt="写个小脚本">
-        <span class="suggest-icon" style="background:#EDE9FE;color:#6D28D9">&lt;/&gt;</span>
-        <span class="suggest-text">写个小脚本</span>
-      </button>
-      <button class="suggest-card" data-prompt="新建项目">
-        <span class="suggest-icon" style="background:#FEF3C7;color:#B45309">▸_</span>
-        <span class="suggest-text">新建项目</span>
-      </button>
-      <button class="suggest-card" data-prompt="讲讲 Git">
-        <span class="suggest-icon" style="background:#E0F2FE;color:#0369A1">💡</span>
-        <span class="suggest-text">讲讲 Git</span>
-      </button>
-    </div>
-
-    <div class="home-tip">
-      <span>💡</span> 长按某个文件可以复制它的路径
-      <span class="home-tip-arrow">›</span>
-    </div>
-  </div>
-
-  <!-- 有消息后才显示的消息列表 -->
-  <div class="messages hidden" id="messages"></div>
-
-  <!-- 顶部栏（DSH Go 图1：汉堡 + 新对话卡 + 模型选择器 + 电话） -->
+  <!-- 顶部细条：汉堡 + 标题 + 模型状态 -->
   <div class="topbar">
-    <button class="topbar-round" id="sessionsBtn" aria-label="会话列表">☰</button>
-    <button class="topbar-pill" id="newChatBtn">
-      <span class="topbar-pill-title">新对话</span>
-      <span class="topbar-pill-sub"><i class="dot green"></i> 本机</span>
-    </button>
-    <button class="topbar-pill grow" id="modelPickerBtn">
-      <span class="topbar-pill-title ellipsis" id="modelName">AI/DeepSeek V4.1 …</span>
-      <span class="topbar-pill-chevron">▾</span>
-    </button>
-    <button class="topbar-round" aria-label="语音">📞</button>
+    <button class="topbar-btn" id="sessionsBtn" aria-label="菜单">☰</button>
+    <div class="topbar-title">ThinkBuddy</div>
+    <div class="topbar-status"><i class="dot green"></i> <span id="connState">连接中…</span></div>
   </div>
 
-  <!-- 底部输入框（DSH Go 图1 胶囊形） -->
+  <!-- 消息列表（无消息时显示欢迎语） -->
+  <div class="messages" id="messages">
+    <div class="empty" id="emptyState">
+      <div class="empty-title">ThinkBuddy</div>
+      <div class="empty-sub">直接在下面输入，开始对话</div>
+    </div>
+  </div>
+
+  <!-- 底部输入框 -->
   <div class="composer" id="composerBar">
     <div class="composer-row">
-      <button class="composer-plus" id="attachBtn" aria-label="添加">＋</button>
       <textarea id="input" rows="1" placeholder="给 ThinkBuddy 发消息…"></textarea>
-      <button class="composer-mic" id="sendBtn" aria-label="发送">🎤</button>
+      <button class="composer-send" id="sendBtn" aria-label="发送">➤</button>
     </div>
     <div class="composer-foot">
-      <span id="connState">连接中…</span>
-      <span class="foot-actions">
-        <button id="stopBtn" class="text-btn hidden">停止</button>
-        <button id="regenBtn" class="text-btn hidden">重生成</button>
-      </span>
+      <button id="stopBtn" class="text-btn hidden">停止生成</button>
+      <button id="regenBtn" class="text-btn hidden">重生成</button>
     </div>
   </div>
 
@@ -85,94 +44,39 @@
   </div>
 </section>
 
-<!-- ═══ 2. 练习 ═══ -->
-<section class="view" id="view-practice">
-  <div class="subbar"><div class="subbar-title">练习</div><button class="icon-btn" id="practiceRefresh">↻</button></div>
-  <div class="scroll-body">
-    <div class="stat-grid" id="practiceSummary">
-      <div class="stat"><b>—</b><span>今日待复习</span></div>
-      <div class="stat"><b>—</b><span>连续天数</span></div>
-      <div class="stat"><b>—</b><span>掌握主题</span></div>
-    </div>
-    <div class="section-head">今日刷题 <span class="section-hint">碎片时间刷几题</span></div>
-    <div id="practiceQueue" class="card-list"></div>
-    <div class="section-head">掌握路径 <span class="section-hint">按主题推进</span></div>
-    <div id="masteryTopics" class="card-list"></div>
-  </div>
-</section>
-
-<!-- ═══ 3. 技能 ═══ -->
-<section class="view" id="view-skills">
-  <div class="subbar"><div class="subbar-title">技能</div><button class="icon-btn" id="skillsRefresh">↻</button></div>
-  <div class="scroll-body">
-    <div class="hint-card">选中的技能会随本轮对话一起发送（可多选）。</div>
-    <div id="skillList" class="card-list"></div>
-  </div>
-</section>
-
-<!-- ═══ 4. 专家 ═══ -->
-<section class="view" id="view-experts">
-  <div class="subbar"><div class="subbar-title">专家</div><button class="icon-btn" id="expertsRefresh">↻</button></div>
-  <div class="scroll-body">
-    <div class="hint-card">专家以 persona 形式作用于对话，差异化靠角色而不是另一个对话框。</div>
-    <div id="expertList" class="card-list"></div>
-  </div>
-</section>
-
-<!-- ═══ 5. 拍照 ═══ -->
-<section class="view" id="view-camera">
-  <div class="subbar"><div class="subbar-title">拍照</div></div>
-  <div class="scroll-body camera-body">
-    <div class="camera-preview" id="cameraPreview">
-      <div class="camera-placeholder" id="cameraPlaceholder">📸<small>拍一张照片，让 AI 帮你理解</small></div>
-      <img id="photoPreview" class="hidden" alt="照片预览">
-    </div>
-    <div class="camera-actions">
-      <button class="primary-btn" id="takePhotoBtn">📷 拍照</button>
-      <button class="ghost-btn" id="pickImageBtn">🖼 相册</button>
-    </div>
-    <button class="primary-btn wide hidden" id="sendPhotoBtn">发送到对话</button>
-    <p class="camera-tip">支持拍照解题、识别图形、文档分析等</p>
-  </div>
-</section>
-
-<!-- ═══ 侧滑抽屉（DSH Go 图2：会话列表 + 底部主机/设置） ═══ -->
+<!-- ═══ 侧滑抽屉：历史对话 + Tokengine 账号 + 设置 ═══ -->
 <div class="drawer hidden" id="sessionDrawer">
   <div class="drawer-head">
-    <div class="drawer-logo">🐋 <b>ThinkBuddy</b></div>
-    <button class="icon-btn" id="closeDrawer" aria-label="关闭">×</button>
+    <div class="drawer-logo"><b>ThinkBuddy</b></div>
+    <button class="drawer-close" id="closeDrawer" aria-label="关闭">×</button>
   </div>
+
+  <button class="drawer-newchat" id="drawerNewChat">＋ 新对话</button>
+
   <div class="drawer-search">
     <span>🔍</span>
-    <input type="search" placeholder="搜索对话">
-  </div>
-  <div class="drawer-tabs">
-    <button class="drawer-tab active">全部</button>
-    <button class="drawer-tab">运行中</button>
-    <button class="drawer-tab">待确认</button>
-    <button class="drawer-tab">未读</button>
+    <input type="search" id="searchInput" placeholder="搜索历史对话">
   </div>
 
-  <!-- 快捷功能：技能 / 专家 / 拍照（底部 Tab 撤了之后从这里进） -->
-  <div class="drawer-quick">
-    <button class="drawer-quick-item" data-tab="1">📈<span>练习</span></button>
-    <button class="drawer-quick-item" data-tab="2">⚡<span>技能</span></button>
-    <button class="drawer-quick-item" data-tab="3">🎯<span>专家</span></button>
-    <button class="drawer-quick-item" data-tab="4">📷<span>拍照</span></button>
+  <div class="drawer-section-title">历史对话</div>
+  <div class="drawer-list" id="sessionList">
+    <div class="drawer-empty">暂无历史对话</div>
   </div>
 
-  <div class="drawer-list" id="sessionList"></div>
   <div class="drawer-foot">
-    <div class="drawer-host">
-      <span class="host-icon">📱</span>
-      <div class="host-info">
-        <b>本机</b>
-        <small><i class="dot green"></i> 运行中</small>
-      </div>
-      <span class="host-chevron">▾</span>
-    </div>
-    <button class="drawer-foot-btn" aria-label="全部应用">⠿</button>
-    <button class="drawer-foot-btn" id="drawerSettingsBtn" aria-label="设置">⚙</button>
+    <!-- Tokengine 账号信息 -->
+    <button class="drawer-account" id="accountBtn">
+      <span class="account-avatar">🔑</span>
+      <span class="account-info">
+        <b id="accountName">未登录</b>
+        <small id="accountSub">点击登录 Tokengine</small>
+      </span>
+      <span class="account-chevron">›</span>
+    </button>
+    <!-- 设置入口 -->
+    <button class="drawer-settings" id="drawerSettingsBtn">
+      <span>⚙</span> 设置
+    </button>
   </div>
 </div>
 
