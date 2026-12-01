@@ -761,6 +761,25 @@ class MainActivity : AppCompatActivity() {
             put("textSub", String.format("#%06X", 0xFFFFFF and palette.textSub))
             put("divider", String.format("#%06X", 0xFFFFFF and palette.divider))
         }.toString()
+
+        // 「我的 → 外观」：H5 侧画色板，真正落盘仍走 Prefs，和原生主题选择器同一份数据。
+        @android.webkit.JavascriptInterface
+        fun themeIndex(): Int = Prefs(this@MainActivity).themeIndex
+
+        @android.webkit.JavascriptInterface
+        fun setThemeIndex(index: Int) = runOnUiThread {
+            Prefs(this@MainActivity).themeIndex = index.coerceIn(0, THEME_COLORS.size - 1)
+            recreate()   // 重建后 applyTheme() 会读到新 palette，H5 无需自己拼颜色
+        }
+
+        // 「我的 → 主机」：运行时包地址。
+        @android.webkit.JavascriptInterface
+        fun runtimeUrl(): String = Prefs(this@MainActivity).runtimeUrl
+
+        @android.webkit.JavascriptInterface
+        fun setRuntimeUrl(url: String) {
+            Prefs(this@MainActivity).runtimeUrl = url.trim()
+        }
     }
 
     // ── 拍照 / 相册 ───────────────────────────────────────────────
