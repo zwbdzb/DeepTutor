@@ -11,12 +11,12 @@
 <!-- ═══ Tab 1：任务（聊天主页） ═══ -->
 <section class="view active" id="view-task">
 
-  <!-- 顶部细条：汉堡 + 标题 + 云电脑 -->
+  <!-- 顶部细条：汉堡 + 标题 + 连接状态 -->
   <div class="topbar">
     <button class="topbar-btn" id="sessionsBtn" aria-label="菜单">☰</button>
     <div class="topbar-mid">
       <div class="topbar-title">ThinkBuddy</div>
-      <div class="topbar-sub">☁ 本机 ›</div>
+      <div class="topbar-sub"><span class="conn-dot" id="connDot"></span> <span id="connState">连接中…</span></div>
     </div>
   </div>
 
@@ -24,6 +24,9 @@
   <div class="hero" id="hero">
     <div class="hero-text">ThinkBuddy，我帮你</div>
   </div>
+
+  <!-- 空态（首次回复前清掉） -->
+  <div class="messages hidden" id="emptyState" style="display:none"></div>
 
   <!-- 消息列表 -->
   <div class="messages hidden" id="messages"></div>
@@ -35,6 +38,12 @@
       <span class="expert-avatar" id="expertAvatar">👤</span>
       <span class="expert-name" id="expertName">专家</span>
       <button class="expert-close" id="expertClose">×</button>
+    </div>
+    <!-- 已选技能 chips（选了技能才显示，点 chip 移除） -->
+    <div class="skill-bar hidden" id="skillBar"></div>
+    <!-- 待发送图片预览（拍照/选图后显示） -->
+    <div class="attach-preview hidden" id="attachPreview">
+      <img id="attachThumb" alt="待发送图片">
     </div>
     <div class="composer-row">
       <textarea id="input" rows="1" placeholder="发消息…"></textarea>
@@ -87,6 +96,7 @@
     <!-- 偏好设置 -->
     <div class="profile-section">偏好设置</div>
     <div class="profile-list">
+      <button class="profile-item" id="prefsModel">🤖 模型 › <span class="profile-value" id="modelCurrent">—</span></button>
       <button class="profile-item" id="prefsAppearance">🎨 外观 ›</button>
       <button class="profile-item" id="prefsGeneral">⚙ 通用 ›</button>
       <button class="profile-item" id="prefsHost">🖥 主机 ›</button>
@@ -102,6 +112,20 @@
     <!-- 退出登录 -->
     <button class="logout-btn" id="logoutBtn">退出登录</button>
     <div class="logout-hint">退出后回到登录界面</div>
+  </div>
+</section>
+
+<!-- ═══ 练习（内部跳转页，不在底部 3 Tab 索引内） ═══ -->
+<section class="view" id="view-practice">
+  <div class="subbar">
+    <div class="subbar-title">练习</div>
+  </div>
+  <div class="scroll-body">
+    <div class="stat-row" id="practiceSummary"></div>
+    <div class="discover-hint">今日待复习 / 今日已复习 / 累计错题</div>
+    <div id="practiceQueue" class="card-list"></div>
+    <div class="profile-section">掌握路径</div>
+    <div id="masteryTopics" class="card-list"></div>
   </div>
 </section>
 
@@ -127,6 +151,18 @@
 </div>
 
 <div class="toast hidden" id="toast"></div>
+
+<!-- ═══ 模型抽屉（列出 Tokengine 全部可用模型） ═══ -->
+<div class="drawer hidden" id="modelDrawer">
+  <div class="drawer-head">
+    <div class="drawer-logo"><b>可用模型</b></div>
+    <button class="drawer-close" id="modelDrawerClose" aria-label="关闭">×</button>
+  </div>
+  <div class="drawer-section-title">来自 Tokengine 的聊天模型</div>
+  <div class="drawer-list" id="modelList">
+    <div class="drawer-empty">正在加载模型…</div>
+  </div>
+</div>
 
 <script src="./app.js"></script>
 </body>

@@ -732,6 +732,10 @@ class MainActivity : AppCompatActivity() {
         fun isLoggedIn(): Boolean = TokengineAuth.isLoggedIn(this@MainActivity)
 
         @android.webkit.JavascriptInterface
+        // 「我的」页展示真实账户信息（JSON：name/endpoint/model_count）
+        fun accountInfo(): String = TokengineAuth.accountInfo(this@MainActivity)
+
+        @android.webkit.JavascriptInterface
         fun relogin() = runOnUiThread { startTokengineLogin() }
 
         @android.webkit.JavascriptInterface

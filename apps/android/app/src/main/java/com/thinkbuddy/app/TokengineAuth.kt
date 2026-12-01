@@ -76,6 +76,60 @@ object TokengineAuth {
         return hasConfiguredModel(context)
     }
 
+    /**
+     * 给前端「我的」页展示用：返回已登录账户的可读信息。
+     * 优先读种子文件（登录刚写、最完整）；种子被后端消费删除后，退回 catalog
+     * 里的 profile 名 + base_url。返回 JSON 字符串：
+     *   { "logged_in": bool, "name": "手机号或profile名", "endpoint": "relay地址",
+     *     "model_count": n }
+     */
+    fun accountInfo(context: Context): String {
+        val loggedIn = isLoggedIn(context)
+        val root = JSONObject()
+        root.put("logged_in", loggedIn)
+        if (!loggedIn) {
+            root.put("name", "")
+            root.put("endpoint", "")
+            root.put("model_count", 0)
+            return root.toString()
+        }
+        // 1) 种子文件（登录刚写，含 phone / base_url / models）
+        val seed = seedFile(context)
+        if (seed.isFile) {
+            runCatching {
+                val data = JSONObject(seed.readText())
+                root.put("name", data.optString("phone").ifBlank { "Tokengine" })
+                root.put("endpoint", data.optString("base_url"))
+                root.put("model_count", data.optJSONArray("models")?.length() ?: 0)
+                return root.toString()
+            }
+        }
+        // 2) 种子已被消费：从 catalog 里读 profile
+        runCatching {
+            val catalog = File(
+                RuntimeInstaller.homeDir(context),
+                "data/user/settings/model_catalog.json",
+            )
+            if (catalog.isFile) {
+                val profiles = JSONObject(catalog.readText())
+                    .optJSONObject("services")
+                    ?.optJSONObject("llm")
+                    ?.optJSONArray("profiles")
+                if (profiles != null && profiles.length() > 0) {
+                    val p = profiles.optJSONObject(0)
+                    root.put("name", p?.optString("name").orEmpty().ifBlank { "Tokengine" })
+                    root.put("endpoint", p?.optString("base_url").orEmpty())
+                    root.put("model_count", p?.optJSONArray("models")?.length() ?: 0)
+                    return root.toString()
+                }
+            }
+        }
+        root.put("name", "Tokengine")
+        root.put("endpoint", "")
+        root.put("model_count", 0)
+        return root.toString()
+    }
+
     private fun hasConfiguredModel(context: Context): Boolean = runCatching {
         val catalog = File(
             RuntimeInstaller.homeDir(context),

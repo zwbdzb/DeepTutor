@@ -62,6 +62,10 @@ input, textarea { font-family: inherit; }
 }
 .msg.user { align-self: flex-end; background: var(--user-bubble); color: #fff; border-bottom-right-radius: 4px; }
 .msg.assistant { align-self: flex-start; background: var(--assistant-bubble); color: var(--text); border-bottom-left-radius: 4px; }
+.msg.system {
+  align-self: center; max-width: 92%; background: transparent;
+  color: var(--sub); font-size: 12px; padding: 4px 10px; text-align: center;
+}
 
 /* ── 底部输入框 + 激活专家条 ────────────────────── */
 .composer {
@@ -112,6 +116,43 @@ input, textarea { font-family: inherit; }
 .tab small { font-size: 11px; }
 .tab.active { color: var(--text); font-weight: 600; }
 .tab.active small { color: var(--text); }
+
+/* 连接状态点 */
+.conn-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--sub); }
+
+/* 待发送图片预览 */
+.attach-preview { margin-bottom: 8px; width: fit-content; }
+.attach-preview img { max-height: 120px; max-width: 200px; border-radius: 12px; display: block; }
+
+/* 已选技能 chips（输入框上方） */
+.skill-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.skill-chip {
+  font-size: 12px; padding: 5px 10px; border-radius: 999px;
+  background: var(--primary); color: #fff;
+}
+.skill-chip:active { opacity: .8; }
+
+/* 技能/专家 卡片选中态 */
+.card-item.selected { outline: 2px solid var(--primary); }
+
+/* 练习统计行 */
+.stat-row { display: flex; gap: 10px; }
+.stat {
+  flex: 1; background: var(--bg-soft); border-radius: 14px;
+  padding: 14px 10px; text-align: center;
+}
+.stat b { display: block; font-size: 20px; color: var(--text); }
+.stat span { font-size: 11px; color: var(--sub); }
+
+/* 模型列表项 */
+.model-item {
+  display: flex; align-items: center; gap: 10px;
+  padding: 12px 14px; background: var(--bg-soft); border-radius: 12px;
+}
+.model-item.active { outline: 2px solid var(--primary); }
+.model-info { flex: 1; }
+.model-title { font-size: 14px; color: var(--text); font-weight: 500; }
+.model-desc { font-size: 12px; color: var(--sub); margin-top: 2px; }
 
 /* ── 子页面（发现/我的） ─────────────────────────── */
 .subbar {

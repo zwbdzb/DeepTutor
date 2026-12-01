@@ -120,16 +120,33 @@
     } catch (_) { /* 用 CSS 默认值 */ }
   }
 
-  function setConn(text) { $('connState').textContent = text; }
+  function setConn(text) {
+    var node = $('connState');
+    if (!node) return;          // 早期 DOM 缺失时静默，不能让连接状态盖掉 bind()
+    node.textContent = text;
+    var dot = $('connDot');
+    if (dot) dot.style.color = (text === '已连接') ? 'var(--ok)' : 'var(--sub)';
+  }
 
   // 抽屉里的 Tokengine 账号状态
   function syncAccountState() {
-    var logged = (hasBridge() && window.ThinkBuddy.isLoggedIn) ? window.ThinkBuddy.isLoggedIn() : false;
     var nameEl = $('accountName'), subEl = $('accountSub');
     if (!nameEl || !subEl) return;
+    var info = null;
+    if (hasBridge() && window.ThinkBuddy.accountInfo) {
+      try { info = JSON.parse(window.ThinkBuddy.accountInfo()); } catch (_) { info = null; }
+    }
+    var logged = (info && typeof info.logged_in === 'boolean')
+      ? info.logged_in
+      : (hasBridge() && window.ThinkBuddy.isLoggedIn ? window.ThinkBuddy.isLoggedIn() : false);
     if (logged) {
-      nameEl.textContent = '已登录';
-      subEl.textContent = '点击重新登录';
+      var name = (info && info.name) || 'Tokengine';
+      var endpoint = (info && info.endpoint) || '';
+      var count = (info && info.model_count) || 0;
+      nameEl.textContent = name;
+      subEl.textContent = endpoint
+        ? endpoint.replace(/^https?:\/\//, '') + (count ? ' · ' + count + ' 个模型' : '')
+        : (count ? count + ' 个可用模型' : '已连接 Tokengine');
     } else {
       nameEl.textContent = '未登录';
       subEl.textContent = '点击登录 Tokengine';
@@ -150,20 +167,26 @@
     catch (e) { setConn('无法建立连接'); return; }
 
     ws.onopen = function () {
-      setConn('已连接');
-      if (turnId && lastSeq > 0) {
-        wsSend({ type: 'resume_from', protocol_version: '2.0', turn_id: turnId, seq: lastSeq });
-      } else if (sessionId) {
-        wsSend({ type: 'subscribe_session', protocol_version: '2.0', session_id: sessionId, after_seq: 0 });
-      }
+      // 注意：这里所有副作用必须用 try/catch 包起来，任何一句抛错都会中断
+      // subscribe_session / resume_from 的发送，表现就是「消息发出去但没回复」。
+      try { setConn('已连接'); } catch (_) { /* 状态点元素不存在时静默 */ }
+      try {
+        if (turnId && lastSeq > 0) {
+          wsSend({ type: 'resume_from', protocol_version: '2.0', turn_id: turnId, seq: lastSeq });
+        } else if (sessionId) {
+          wsSend({ type: 'subscribe_session', protocol_version: '2.0', session_id: sessionId, after_seq: 0 });
+        }
+      } catch (_) { /* 发送失败会在 onclose 里重连 */ }
     };
     ws.onmessage = function (event) {
       try { handleFrame(JSON.parse(event.data)); } catch (_) { /* 忽略坏帧 */ }
     };
-    ws.onerror = function () { setConn('连接异常'); };
+    ws.onerror = function () { try { setConn('连接异常'); } catch (_) { /* 静默 */ } };
     ws.onclose = function () {
-      setConn('已断开，重连中…');
+      // 关键：ws=null 和重连必须在 setConn 之前执行，否则 setConn 抛错会让
+      // 「连接死掉后再也不重连」，表现就是发消息完全没反应。
       ws = null;
+      try { setConn('已断开，重连中…'); } catch (_) { /* 静默 */ }
       setTimeout(connect, 2000);
     };
   }
@@ -249,7 +272,7 @@
 
   function ensureAssistant() {
     if (assistantNode && assistantNode.isConnected) return assistantNode;
-    // 首次回复时清掉欢迎空态
+    // 首次回复时清掉欢迎空态（元素可能在改版后缺失，做空值保护）
     var empty = $('emptyState');
     if (empty) empty.remove();
     var node = el('div', 'msg assistant');
@@ -362,6 +385,7 @@
   function finishTurn() {
     streaming = false;
     assistantNode = null;
+    clearTimeout(sendMessage._watchdog);
     $('sendBtn').disabled = false;
     $('stopBtn').classList.add('hidden');
     $('regenBtn').classList.toggle('hidden', !sessionId);
@@ -440,7 +464,21 @@
     $('sendBtn').disabled = true;
     $('stopBtn').classList.remove('hidden');
     $('regenBtn').classList.add('hidden');
-    if (!wsSend(payload)) { streaming = false; finishTurn(); }
+    if (!wsSend(payload)) {
+      // 连接没就绪：给一条常驻的系统提示，用户才知道是「没连上引擎」，
+      // 而不是「发了消息但 AI 不理我」。
+      appendMessage('system', '⚠ 还没连上引擎（' + (ws ? '正在连接…' : '连接已断开，自动重连中…') + '），已自动重试。');
+      streaming = false;
+      finishTurn();
+      return;
+    }
+    // 兜底：30 秒内如果一条服务端帧都没收到，提示用户，避免干等。
+    clearTimeout(sendMessage._watchdog);
+    sendMessage._watchdog = setTimeout(function () {
+      if (streaming && assistantNode && !assistantNode.textContent) {
+        appendMessage('system', '⚠ 已发送但 30 秒没收到回复，可能是模型未配置或引擎未就绪。');
+      }
+    }, 30000);
   }
 
   function stopTurn() {
@@ -612,34 +650,72 @@
   }
 
   // ── 技能 / 专家（发现页） ──────────────────────────────────────
+  // 来源合并：
+  //   /api/skills/list            本地已安装技能（内嵌，约 5 个）
+  //   /api/skills/hub/catalog    SkillHub 在线目录（约 100 个）
+  // 两类都进同一列表，选中状态存在 selectedSkills，发送时随 turn 一起带上。
   async function loadSkills() {
     loaded.skills = true;
-    var data = await apiGet(['/api/skills/list', '/api/skills']);
     var box = $('skillList');
-    box.innerHTML = '';
-    var rows = arr(data && (data.skills || data.items || data));
+    box.innerHTML = '<div class="drawer-empty">正在加载技能…</div>';
+
+    var [local, hub] = await Promise.all([
+      apiGet(['/api/skills/list', '/api/skills']),
+      apiGet(['/api/skills/hub/catalog?limit=100']),
+    ]);
+
+    var rows = [];
+    arr(local && local.skills).forEach(function (r) { rows.push({ row: r, origin: '本地' }); });
+    arr(hub && hub.skills).forEach(function (r) { rows.push({ row: r, origin: 'SkillHub' }); });
+
     if (!rows.length) {
-      box.appendChild(el('div', 'drawer-empty', '暂无技能列表'));
+      box.innerHTML = '<div class="drawer-empty">暂无技能列表<br>本地与 SkillHub 都为空</div>';
       return;
     }
-    rows.forEach(function (row) {
+    box.innerHTML = '';
+    rows.forEach(function (entry) {
+      var row = entry.row;
       var name = String(pick(row, 'name', 'id', 'slug') || '');
       if (!name) return;
-      var title = safeText(pick(row, 'display_name', 'title', 'label')) || name;
-      var desc = safeText(pick(row, 'description', 'summary', 'desc')) || '点击选用';
-      var item = el('button', 'card-item');
+      var title = safeText(pick(row, 'display_name', 'title', 'label', 'summary')) || name;
+      var desc = safeText(pick(row, 'description', 'summary', 'desc', 'short_description')) || entry.origin;
+      var origin = entry.origin;
+      var selected = selectedSkills.indexOf(name) >= 0;
+      var item = el('button', 'card-item' + (selected ? ' selected' : ''));
       item.type = 'button';
       item.appendChild(el('span', 'card-icon', '⚡'));
       var info = el('div', 'card-info');
-      info.appendChild(el('div', 'card-title', title));
-      info.appendChild(el('div', 'card-desc', desc));
+      info.appendChild(el('div', 'card-title', title + (selected ? ' ✓' : '')));
+      info.appendChild(el('div', 'card-desc', origin + ' · ' + desc));
       item.appendChild(info);
       item.onclick = function () {
         var at = selectedSkills.indexOf(name);
         if (at >= 0) selectedSkills.splice(at, 1); else selectedSkills.push(name);
-        toast(selectedSkills.indexOf(name) >= 0 ? '已选：' + title : '已取消：' + title);
+        var isSel = selectedSkills.indexOf(name) >= 0;
+        item.classList.toggle('selected', isSel);
+        toast(isSel ? '已选：' + title : '已取消：' + title);
+        refreshSkillChips();
       };
       box.appendChild(item);
+    });
+  }
+
+  // 输入框上方的已选技能 chips（与专家条同位置）
+  function refreshSkillChips() {
+    var wrap = $('skillBar');
+    if (!wrap) return;
+    wrap.innerHTML = '';
+    if (!selectedSkills.length) { wrap.classList.add('hidden'); return; }
+    wrap.classList.remove('hidden');
+    selectedSkills.forEach(function (name) {
+      var chip = el('span', 'skill-chip', '⚡ ' + name);
+      chip.onclick = function () {
+        var at = selectedSkills.indexOf(name);
+        if (at >= 0) selectedSkills.splice(at, 1);
+        refreshSkillChips();
+        loadSkills();   // 同步发现页勾选态
+      };
+      wrap.appendChild(chip);
     });
   }
 
@@ -675,6 +751,57 @@
       };
       box.appendChild(item);
     });
+  }
+
+  // ── 模型列表（Tokengine 全部可用模型） ─────────────────────────
+  // 来源：后端 /api/settings/llm-options（免鉴权时本地 admin，返回全量聊天模型）。
+  // 返回结构 { active:{profile_id,model_id}, options:[{model_name, provider_label,
+  //   model, is_active_default, model_type, context_window, supports_vision}] }。
+  function modelTypeLabel(type) {
+    // 与后端 model_type 分流一致：0=chat 1=reasoning 2=vision 3=embedding(隐藏)
+    switch (type) {
+      case 1: return '推理';
+      case 2: return '视觉';
+      default: return '聊天';
+    }
+  }
+
+  async function loadModels() {
+    var box = $('modelList');
+    if (!box) return;
+    box.innerHTML = '<div class="drawer-empty">正在加载模型…</div>';
+    var data = await apiGet(['/api/settings/llm-options']);
+    var options = arr(data && data.options);
+    if (!options.length) {
+      box.innerHTML = '<div class="drawer-empty">暂无可用模型。\n若已登录仍为空，说明种子未写入 catalog：请退出登录后重新登录一次（强制引擎重读种子）。</div>';
+      $('modelCurrent').textContent = '无模型';
+      return;
+    }
+    var activeName = '';
+    box.innerHTML = '';
+    options.forEach(function (opt) {
+      var name = safeText(opt.model_name || opt.model) || '未命名模型';
+      var provider = safeText(opt.provider_label || opt.provider);
+      var type = modelTypeLabel(opt.model_type);
+      var vision = opt.supports_vision ? ' · 视觉' : '';
+      var ctx = opt.context_window ? ' · ' + opt.context_window + ' tokens' : '';
+      var isActive = opt.is_active_default === true;
+      if (isActive) activeName = name;
+      var item = el('div', 'model-item' + (isActive ? ' active' : ''));
+      var left = el('div', 'model-info');
+      left.appendChild(el('div', 'model-title', (isActive ? '✓ ' : '') + name));
+      left.appendChild(el('div', 'model-desc', provider + ' · ' + type + vision + ctx));
+      item.appendChild(left);
+      box.appendChild(item);
+    });
+    $('modelCurrent').textContent = activeName
+      ? activeName
+      : (options.length + ' 个可用');
+  }
+
+  function openModelDrawer() {
+    $('modelDrawer').classList.remove('hidden');
+    loadModels();
   }
 
   // ── 拍照 / 图片选择 ────────────────────────────────────────────
@@ -763,6 +890,10 @@
       if (window.ThinkBuddy && window.ThinkBuddy.relogin) window.ThinkBuddy.relogin();
       else toast('请在原生层登录 Tokengine');
     };
+    $('prefsModel').onclick = openModelDrawer;
+    $('modelDrawerClose').onclick = function () {
+      $('modelDrawer').classList.add('hidden');
+    };
     $('prefsAppearance').onclick = function () {
       if (window.ThinkBuddy && window.ThinkBuddy.openSettings) window.ThinkBuddy.openSettings();
     };
@@ -793,6 +924,7 @@
 
     // 同步账号状态 + 版本号
     syncAccountState();
+    refreshSkillChips();
     if (window.ThinkBuddy && window.ThinkBuddy.version) {
       $('versionLabel').textContent = window.ThinkBuddy.version();
     }
