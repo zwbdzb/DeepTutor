@@ -2,38 +2,39 @@
    ThinkBuddy 手机端 · Design System v2
    ───────────────────────────────────────────────────────────────────────────
    信息架构：WorkBuddy 官方 App（底部 Tab / 汉堡侧边栏 / 欢迎区 / 快捷场景 / 输入栏）
-   视觉语言：dsh-Go（深色优先、胶囊控件、逐行可折叠的思考与工具过程、完成后收成一行）
-   主题：原生 MainActivity.theme() 注入 6 个基准变量，applyTheme() 依据 bg 亮度
-        自动切到 light/dark 衍生层；无 Bridge 时（浏览器预览）默认深色。
+   视觉语言：dsh-Go（胶囊控件、逐行可折叠的思考与工具过程、完成后收成一行）
+   主题：默认白色（浅色）。原生 MainActivity.theme() 注入 6 个基准变量，
+        applyTheme() 依据 bg 亮度自动切到 light/dark 衍生层；
+        只有手机系统开启深色模式时走 dark，无 Bridge（浏览器预览）默认白色。
    基准单位 4px · 圆角 10/14/18/22/999 · 最小触控 44px · WCAG AA 对比度
    ═══════════════════════════════════════════════════════════════════════════ */
 
 :root {
-  /* ── 基准层：可被原生 theme() 覆盖 ───────────────────────────── */
-  --primary:   #6C8CFF;
-  --bg:        #0B1120;
-  --surface:   #151E32;
-  --text:      #E9EEF8;
-  --sub:       #94A3B8;
-  --divider:   #25314A;
+  /* ── 基准层：可被原生 theme() 覆盖；此处即「默认白色」回落值 ─── */
+  --primary:   #6366F1;
+  --bg:        #F5F7FB;
+  --surface:   #FFFFFF;
+  --text:      #0F172A;
+  --sub:       #64748B;
+  --divider:   #E4E9F2;
 
-  /* ── 衍生层：深浅主题各自覆盖 ────────────────────────────────── */
-  --bg-elev:        #101A2E;
-  --surface-2:      #1B2740;
-  --surface-3:      #233150;
-  --text-mute:      #64748B;
+  /* ── 衍生层：默认浅色；:root[data-theme="dark"] 再覆盖 ───────── */
+  --bg-elev:        #FFFFFF;
+  --surface-2:      #EAF0FF;
+  --surface-3:      #DDE7FF;
+  --text-mute:      #94A3B8;
   --text-sub:       var(--sub);
   --accent:         var(--primary);
-  --accent-soft:    rgba(108, 140, 255, .14);
-  --accent-line:    rgba(108, 140, 255, .38);
+  --accent-soft:    rgba(99, 102, 241, .10);
+  --accent-line:    rgba(99, 102, 241, .32);
   --border:         var(--divider);
-  --border-soft:    rgba(148, 163, 184, .12);
-  --user-bubble:    var(--surface-2);
-  --assistant-bubble: var(--surface);
+  --border-soft:    rgba(15, 23, 42, .08);
+  --user-bubble:    #E8EEFF;
+  --assistant-bubble: #FFFFFF;
   --ok:             #34D399;
   --warn:           #FBBF24;
   --danger:         #F87171;
-  --shadow-card:    0 6px 22px rgba(0, 0, 0, .22);
+  --shadow-card:    0 6px 20px rgba(15, 23, 42, .08);
 
   /* ── 尺度 ────────────────────────────────────────────────────── */
   --sp-1: 4px;  --sp-2: 8px;  --sp-3: 12px; --sp-4: 16px;
@@ -47,17 +48,18 @@
   --t-normal: 260ms var(--ease);
 }
 
-:root[data-theme="light"] {
-  --bg-elev:        #FFFFFF;
-  --surface-2:      #EAF0FF;
-  --surface-3:       #DDE7FF;
-  --text-mute:      #94A3B8;
-  --accent-soft:    rgba(99, 102, 241, .10);
-  --accent-line:    rgba(99, 102, 241, .32);
-  --border-soft:    rgba(15, 23, 42, .08);
-  --user-bubble:    #E8EEFF;
-  --assistant-bubble: #FFFFFF;
-  --shadow-card:    0 6px 20px rgba(15, 23, 42, .08);
+/* 手机系统深色模式：基准色由原生 theme() 注入，这里只补深色衍生层 */
+:root[data-theme="dark"] {
+  --bg-elev:        #101A2E;
+  --surface-2:      #1B2740;
+  --surface-3:      #233150;
+  --text-mute:      #64748B;
+  --accent-soft:    rgba(108, 140, 255, .14);
+  --accent-line:    rgba(108, 140, 255, .38);
+  --border-soft:    rgba(148, 163, 184, .12);
+  --user-bubble:    var(--surface-2);
+  --assistant-bubble: var(--surface);
+  --shadow-card:    0 6px 22px rgba(0, 0, 0, .22);
 }
 
 /* ── Reset / Base ─────────────────────────────────────────────────── */
@@ -242,62 +244,94 @@ button:focus-visible, input:focus-visible, textarea:focus-visible,
 .msg-foot button { color: var(--text-sub); font-size: var(--fs-xs); }
 .msg-foot button:active { color: var(--accent); }
 
-/* ── 深度思考 / 工具过程（dsh-Go 标志性组件）────────────────────── */
-.turn-process {
-  border: 1px solid var(--border-soft);
-  background: var(--bg-elev);
-  border-radius: var(--r-md);
-  overflow: hidden;
-}
-.process-head {
+/* ── 深度思考：低对比度的连续推理文字（参考手机端设计）───────────── */
+.think-block { display: flex; flex-direction: column; gap: var(--sp-2); }
+.think-block.hidden { display: none; }
+.think-head {
   display: flex; align-items: center; gap: var(--sp-2);
-  width: 100%; min-height: 40px; padding: var(--sp-2) var(--sp-3);
-  text-align: left; color: var(--text-sub); font-size: var(--fs-base);
+  width: 100%; min-height: 30px; padding: 0 2px;
+  text-align: left; color: var(--text-mute); font-size: var(--fs-sm);
 }
-.process-head:active { background: var(--surface-2); }
-.process-icon {
-  width: 18px; height: 18px; flex: 0 0 auto;
+.think-head:active { color: var(--text-sub); }
+.think-icon {
+  width: 16px; height: 16px; flex: 0 0 auto;
   display: flex; align-items: center; justify-content: center;
-  color: var(--accent); font-size: 13px;
+  color: var(--accent); font-size: 12px;
 }
-.process-icon.spin { animation: spin 1.6s linear infinite; }
+.think-icon.spin { animation: spin 1.6s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.process-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.process-caret {
+.think-label {
+  flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.think-caret {
   flex: 0 0 auto; color: var(--text-mute); font-size: 12px;
   transition: transform var(--t-fast);
 }
-.turn-process.open .process-caret { transform: rotate(180deg); }
-.process-list {
-  display: none; padding: 0 var(--sp-3) var(--sp-3);
-  border-top: 1px solid var(--border-soft);
+.think-block.open .think-caret { transform: rotate(180deg); }
+.think-stream {
+  padding-left: var(--sp-1);
+  color: var(--text-sub); opacity: .78;
+  font-size: var(--fs-md); line-height: 1.8;
+  white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;
 }
-.turn-process.open .process-list { display: flex; flex-direction: column; }
+.think-block:not(.open) .think-stream { display: none; }
+.think-block:not(.open) .think-head { opacity: .7; }
 
-.step {
-  display: flex; align-items: flex-start; gap: var(--sp-2);
-  padding: var(--sp-3) 0; border-bottom: 1px solid var(--border-soft);
-  font-size: var(--fs-base); line-height: 1.55;
+/* ── 待答问题卡片（wait_for_input / ask_user）────────────────────── */
+.ask-card {
+  padding: var(--sp-4); border-radius: var(--r-lg);
+  background: var(--bg-elev); border: 1px solid var(--border-soft);
+  box-shadow: var(--shadow-card);
 }
-.step:last-child { border-bottom: 0; padding-bottom: 0; }
-.step-icon {
-  flex: 0 0 auto; width: 18px; height: 18px; margin-top: 1px;
-  border-radius: 5px; display: flex; align-items: center; justify-content: center;
-  font-size: 10px; font-weight: 700;
-  background: var(--surface-2); color: var(--accent);
+.ask-head { display: flex; align-items: center; gap: var(--sp-2); }
+.ask-icon {
+  width: 22px; height: 22px; flex: 0 0 auto; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  border: 1.5px solid var(--accent); color: var(--accent);
+  font-size: var(--fs-sm); font-weight: 600;
 }
-.step--think .step-icon { background: var(--accent-soft); color: var(--accent); }
-.step--tool  .step-icon { background: rgba(52, 211, 153, .13); color: var(--ok); }
-.step--error .step-icon { background: rgba(248, 113, 113, .14); color: var(--danger); }
-.step-label { flex: 0 0 auto; color: var(--text-mute); font-size: var(--fs-sm); padding-top: 1px; }
-.step-text {
-  flex: 1; min-width: 0; color: var(--text-sub);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+.ask-title { font-size: var(--fs-md); font-weight: 600; color: var(--text); }
+.ask-eyebrow {
+  font-size: var(--fs-sm); color: var(--text-mute); margin-top: var(--sp-3);
 }
-.step.expanded .step-text { white-space: pre-wrap; overflow: visible; }
-.step-caret { flex: 0 0 auto; color: var(--text-mute); font-size: 11px; padding-top: 2px; }
-.step--running .step-text { color: var(--text); }
-.step--running .step-icon { animation: pulse 1.3s ease-in-out infinite; }
+.ask-prompt {
+  margin-top: var(--sp-2); font-size: var(--fs-lg); line-height: 1.6;
+  color: var(--text); white-space: pre-wrap; word-break: break-word;
+}
+.ask-options {
+  display: flex; flex-direction: column; gap: var(--sp-2);
+  margin-top: var(--sp-4);
+}
+.ask-option {
+  display: flex; align-items: center; gap: var(--sp-3);
+  min-height: 60px; padding: var(--sp-3); width: 100%;
+  border-radius: var(--r-md); text-align: left;
+  background: var(--surface-2); border: 1px solid var(--border-soft);
+  color: var(--text);
+}
+.ask-option.selected { border-color: var(--accent); background: var(--accent-soft); }
+.ask-radio {
+  width: 20px; height: 20px; flex: 0 0 auto; border-radius: 50%;
+  border: 1.5px solid var(--text-mute); position: relative;
+}
+.ask-option.selected .ask-radio { border-color: var(--accent); background: var(--accent); }
+.ask-option.selected .ask-radio::after {
+  content: ''; position: absolute; inset: 5px;
+  border-radius: 50%; background: var(--bg-elev);
+}
+.ask-option-text {
+  display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1;
+}
+.ask-option-label { font-size: var(--fs-md); color: var(--text); }
+.ask-option-desc {
+  font-size: var(--fs-sm); color: var(--text-mute); line-height: 1.5;
+}
+.ask-confirm {
+  margin-top: var(--sp-3); min-height: 40px; width: 100%;
+  border-radius: var(--r-sm); background: var(--accent);
+  color: #0B1120; font-size: var(--fs-md); font-weight: 600;
+}
 
 /* 兼容旧逻辑仍可能生成的扁平工具卡 */
 .tool-card {
@@ -344,6 +378,31 @@ button:focus-visible, input:focus-visible, textarea:focus-visible,
 }
 
 /* ── 输入区 ───────────────────────────────────────────────────────── */
+/* 待答问题：等待计时胶囊 + 输入栏内的提示行 */
+.ask-status {
+  display: flex; align-items: center; gap: var(--sp-2);
+  margin-bottom: var(--sp-2); padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-full);
+  background: var(--bg-elev); border: 1px solid var(--border-soft);
+  box-shadow: var(--shadow-card);
+}
+.ask-status-label {
+  flex: 0 0 auto; font-size: var(--fs-sm);
+  font-weight: 600; color: var(--accent);
+}
+.ask-status-text {
+  flex: 1; min-width: 0; font-size: var(--fs-sm); color: var(--text-sub);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ask-status-timer {
+  flex: 0 0 auto; font-size: var(--fs-sm);
+  color: var(--text-mute); font-variant-numeric: tabular-nums;
+}
+.ask-hint {
+  flex: 0 0 100%; padding: 2px 4px 6px;
+  font-size: var(--fs-md); color: var(--text); line-height: 1.4;
+}
+.ask-status.hidden, .ask-hint.hidden { display: none; }
 .composer {
   flex: 0 0 auto; padding: var(--sp-2) var(--sp-3)
                          calc(var(--sp-3) + env(safe-area-inset-bottom, 0px));
@@ -382,7 +441,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible,
   display: block; border: 1px solid var(--border-soft);
 }
 .composer-row {
-  display: flex; align-items: flex-end; gap: var(--sp-2);
+  display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--sp-2);
   padding: var(--sp-2); border-radius: var(--r-xl);
   background: var(--bg-elev); border: 1px solid var(--border-soft);
   box-shadow: var(--shadow-card);
@@ -390,7 +449,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible,
 }
 .composer-row:focus-within { border-color: var(--accent-line); }
 .composer-row.is-busy { border-color: var(--accent-line); }
-.composer-row.is-busy textarea::placeholder { color: var(--accent); opacity: .8; }
+.composer-row.is-busy:not(.is-asking) textarea::placeholder { color: var(--accent); opacity: .8; }
+.composer-row.is-asking textarea::placeholder { color: var(--text-sub); opacity: 1; }
 .composer-plus {
   flex: 0 0 36px; width: 36px; height: 36px; border-radius: 50%;
   display: flex; align-items: center; justify-content: center;
@@ -474,6 +534,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible,
 .card { flex-direction: column; align-items: stretch; }
 .card-item:active, .card:active { background: var(--surface-2); }
 .card-item.selected { border-color: var(--accent); background: var(--accent-soft); }
+/* 无沙箱环境不可用的技能 / 未安装的在线技能：可见但不可选，原因写在描述里 */
+.card-item.disabled-item { opacity: .62; }
+.card-item.disabled-item .card-icon { opacity: .7; }
+.card-item.disabled-item .card-desc { color: var(--text-mute); }
+.card-item.disabled-item:active { background: var(--bg-elev); }
 .card-icon { font-size: 19px; width: 30px; flex: 0 0 30px; text-align: center; }
 .card-info { flex: 1; min-width: 0; }
 .card-title {

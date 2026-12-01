@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -11,26 +11,37 @@
   不会被 APK 入口引用，可安全删除。
 -->
 <style>
-  /* ── 仅预览页生效的外框样式 ───────────────────────────────── */
+  /* ── 仅预览页生效的外框样式（默认白色，随主题联动） ─────────── */
   html, body { height: auto; }
   body.preview-body {
     display: block; overflow: auto; min-height: 100vh;
-    background: #070B14;
-    background-image: radial-gradient(80% 50% at 50% 0%, rgba(108,140,255,.10), transparent 70%);
+    background: #EEF2F9;
+    background-image: radial-gradient(80% 50% at 50% 0%, rgba(99,102,241,.10), transparent 70%);
   }
   .preview-toolbar {
     display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
-    padding: 14px 20px; border-bottom: 1px solid #1B2740;
-    color: #94A3B8; font-size: 12px;
+    padding: 14px 20px; border-bottom: 1px solid #DDE5F2;
+    color: #64748B; font-size: 12px;
   }
-  .preview-toolbar strong { color: #E9EEF8; font-size: 14px; margin-right: 8px; }
-  .preview-toolbar .sep { width: 1px; height: 20px; background: #25314A; margin: 0 4px; }
-  .seg { display: inline-flex; background: #151E32; border: 1px solid #25314A; border-radius: 999px; padding: 3px; }
+  .preview-toolbar strong { color: #0F172A; font-size: 14px; margin-right: 8px; }
+  .preview-toolbar .sep { width: 1px; height: 20px; background: #DDE5F2; margin: 0 4px; }
+  .seg { display: inline-flex; background: #FFFFFF; border: 1px solid #DDE5F2; border-radius: 999px; padding: 3px; }
   .seg button {
     min-height: 30px; padding: 0 14px; border-radius: 999px;
-    color: #94A3B8; font-size: 12px; white-space: nowrap;
+    color: #64748B; font-size: 12px; white-space: nowrap;
   }
-  .seg button.active { background: #6C8CFF; color: #0B1120; font-weight: 650; }
+  .seg button.active { background: #6366F1; color: #FFFFFF; font-weight: 650; }
+  /* 切到深色验收时，外框一起变深，避免白色画板与深色机身割裂 */
+  html[data-theme="dark"] body.preview-body {
+    background: #070B14;
+    background-image: radial-gradient(80% 50% at 50% 0%, rgba(108,140,255,.10), transparent 70%);
+  }
+  html[data-theme="dark"] .preview-toolbar { border-bottom-color: #1B2740; color: #94A3B8; }
+  html[data-theme="dark"] .preview-toolbar strong { color: #E9EEF8; }
+  html[data-theme="dark"] .preview-toolbar .sep { background: #25314A; }
+  html[data-theme="dark"] .seg { background: #151E32; border-color: #25314A; }
+  html[data-theme="dark"] .seg button { color: #94A3B8; }
+  html[data-theme="dark"] .seg button.active { background: #6C8CFF; color: #0B1120; }
   .preview-stage {
     display: flex; align-items: flex-start; justify-content: center; gap: 40px;
     padding: 32px 24px 56px; flex-wrap: wrap;
@@ -40,8 +51,11 @@
     width: 390px; max-width: 100%;
     height: min(820px, calc(100vh - 120px)); min-height: 620px;
     border: 9px solid #1B2436; border-radius: 40px;
-    box-shadow: 0 28px 80px rgba(0,0,0,.55), inset 0 0 0 1px rgba(255,255,255,.06);
+    box-shadow: 0 24px 70px rgba(15,23,42,.20);
     overflow: hidden;
+  }
+  html[data-theme="dark"] .phone {
+    box-shadow: 0 28px 80px rgba(0,0,0,.55), inset 0 0 0 1px rgba(255,255,255,.06);
   }
   .app-frame {
     position: relative; width: 100%; height: 100%; overflow: hidden;
@@ -53,13 +67,17 @@
     padding-left: var(--sp-4); padding-right: var(--sp-4);
   }
   .app-frame .msg.user { max-width: 86%; }
-  .spec-notes { flex: 0 1 340px; color: #94A3B8; font-size: 13px; line-height: 1.85; }
-  .spec-notes h2 { color: #E9EEF8; font-size: 17px; margin: 0 0 8px; }
-  .spec-notes h3 { color: #E9EEF8; font-size: 13px; margin: 24px 0 6px; letter-spacing: .4px; }
+  .spec-notes { flex: 0 1 340px; color: #64748B; font-size: 13px; line-height: 1.85; }
+  .spec-notes h2 { color: #0F172A; font-size: 17px; margin: 0 0 8px; }
+  .spec-notes h3 { color: #0F172A; font-size: 13px; margin: 24px 0 6px; letter-spacing: .4px; }
   .spec-notes ul { padding-left: 18px; margin: 0; }
-  .spec-notes code { color: #6C8CFF; font-size: 12px; }
+  .spec-notes code { color: #6366F1; font-size: 12px; }
+  html[data-theme="dark"] .spec-notes { color: #94A3B8; }
+  html[data-theme="dark"] .spec-notes h2,
+  html[data-theme="dark"] .spec-notes h3 { color: #E9EEF8; }
+  html[data-theme="dark"] .spec-notes code { color: #6C8CFF; }
   .spec-notes .token-row { display: flex; align-items: center; gap: 8px; margin: 5px 0; }
-  .swatch { width: 18px; height: 18px; border-radius: 5px; border: 1px solid rgba(255,255,255,.14); flex: 0 0 auto; }
+  .swatch { width: 18px; height: 18px; border-radius: 5px; border: 1px solid rgba(15,23,42,.16); flex: 0 0 auto; }
   @media (max-width: 820px) { .spec-notes { display: none; } .preview-stage { padding: 20px 12px 40px; } }
 </style>
 </head>
@@ -70,14 +88,15 @@
   <span class="sep"></span>
   <span>主题</span>
   <div class="seg" id="segTheme">
-    <button class="active" data-theme="dark">深色</button>
-    <button data-theme="light">浅色</button>
+    <button data-theme="dark">深色</button>
+    <button class="active" data-theme="light">浅色</button>
   </div>
   <span class="sep"></span>
   <span>状态</span>
   <div class="seg" id="segState">
     <button data-state="streaming">生成中</button>
     <button class="active" data-state="done">已完成</button>
+    <button data-state="asking">提问中</button>
     <button data-state="empty">空态</button>
   </div>
   <span class="sep"></span>
@@ -139,7 +158,13 @@
         <div class="messages" id="messages"></div>
 
         <div class="composer">
+          <div class="ask-status hidden" id="askStatus">
+            <span class="ask-status-label">继续回答</span>
+            <span class="ask-status-text" id="askStatusText">你说的「不理解」是指哪一部分？</span>
+            <span class="ask-status-timer" id="askTimer">0:18</span>
+          </div>
           <div class="composer-row" id="composerRow">
+            <div class="ask-hint hidden" id="askHint">发送文字将回答待答问题</div>
             <button class="composer-plus" aria-label="添加图片">＋</button>
             <textarea rows="1" placeholder="发消息，或问我任何问题…"></textarea>
             <button class="composer-send" id="sendBtn" aria-label="发送">
@@ -271,12 +296,13 @@
     <h2>设计系统要点</h2>
     <div>基准单位 <code>4px</code> · 圆角 <code>10/14/18/22/999</code> · 最小触控 <code>44px</code> · 正文对比度 ≥ 7:1（WCAG AA）。</div>
 
-    <h3>色彩 Token（深色）</h3>
-    <div class="token-row"><span class="swatch" style="background:#0B1120"></span><code>--bg #0B1120</code></div>
-    <div class="token-row"><span class="swatch" style="background:#151E32"></span><code>--surface #151E32</code></div>
-    <div class="token-row"><span class="swatch" style="background:#1B2740"></span><code>--surface-2 #1B2740</code></div>
-    <div class="token-row"><span class="swatch" style="background:#6C8CFF"></span><code>--primary #6C8CFF</code></div>
+    <h3>色彩 Token（浅色 · 默认白色）</h3>
+    <div class="token-row"><span class="swatch" style="background:#F5F7FB"></span><code>--bg #F5F7FB</code></div>
+    <div class="token-row"><span class="swatch" style="background:#FFFFFF"></span><code>--surface #FFFFFF</code></div>
+    <div class="token-row"><span class="swatch" style="background:#EAF0FF"></span><code>--surface-2 #EAF0FF</code></div>
+    <div class="token-row"><span class="swatch" style="background:#6366F1"></span><code>--primary #6366F1</code></div>
     <div class="token-row"><span class="swatch" style="background:#34D399"></span><code>--ok #34D399</code></div>
+    <div>深色态仅在手机系统开启「深色模式」时出现，基准色由原生 <code>theme()</code> 注入；本页可用上方开关对照验收。</div>
 
     <h3>本轮改了什么</h3>
     <ul>
@@ -305,11 +331,17 @@
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
 
-  var STEPS = [
-    ['think', '思考', '笔记是 Markdown，先按二级标题切出章节，再抽关键概念'],
-    ['tool',  '读取', '复习笔记/第三章.md'],
-    ['think', '思考', '按章节汇总，顺便标出还没掌握的知识点和易错点'],
-    ['tool',  '运行', '生成 第三章复习提纲.md']
+  // 思考过程：连续推理文字（对应 thinking / observation / tool 帧合并）
+  var THOUGHT =
+    '用户说「不理解」，但没说明是找不到文件、打不开，还是内容不合适。\n' +
+    '直接给一版通用解释大概率答非所问，应该先确认一下。\n' +
+    'Use ask_user_question. Need maybe phone-friendly. Let me ask 3 options: 找不到文件、打不开、内容不满意/看不懂. Could multi-select.';
+  // 提问卡片：与后端 ask_user 的 {label, description} 一一对应
+  var ASK_OPTIONS = [
+    ['找不到 Word 文件', '不知道怎么从聊天里打开或保存到手机'],
+    ['文件打不开', '点开后无法预览、格式错乱或提示错误'],
+    ['作文内容不合适', '篇幅、主题、文风或难度需要改'],
+    ['作文里有句子看不懂', '某个词或某句话不理解，需要逐句解释']
   ];
   var ANSWER =
     '整理好了，第三章一共 4 个小节：\n\n' +
@@ -328,32 +360,34 @@
     { group: '更早', title: '概率论入门笔记', preview: '条件概率与贝叶斯公式', time: '· 10月28日', count: '11', current: false }
   ];
 
-  function stepHTML(kind, label, text, running) {
-    return '<div class="step step--' + kind + (running ? ' step--running' : '') + '">' +
-      '<span class="step-icon">' + (kind === 'think' ? '✳' : '▸') + '</span>' +
-      '<span class="step-label">' + label + '</span>' +
-      '<span class="step-text">' + text + '</span>' +
-      '<span class="step-caret">⌄</span></div>';
+  function thinkHTML(state) {
+    var done = state === 'done';
+    var open = !done;
+    return '<div class="think-block' + (open ? ' open' : '') + '">' +
+      '<button class="think-head" type="button" aria-expanded="' + open + '">' +
+        '<span class="think-icon' + (open ? ' spin' : '') + '">' + (done ? '✓' : '◌') + '</span>' +
+        '<span class="think-label">' + (done ? '已思考 · 12 秒' : '思考中…') + '</span>' +
+        '<span class="think-caret">⌄</span>' +
+      '</button>' +
+      '<div class="think-stream">' + THOUGHT + '</div>' +
+    '</div>';
   }
 
-  function processHTML(state) {
-    var steps = STEPS.map(function (s, i) {
-      return stepHTML(s[0], s[1], s[2], state === 'streaming' && i === STEPS.length - 1);
+  function askCardHTML() {
+    var options = ASK_OPTIONS.map(function (o) {
+      return '<button class="ask-option" type="button">' +
+        '<span class="ask-radio"></span>' +
+        '<span class="ask-option-text">' +
+          '<span class="ask-option-label">' + o[0] + '</span>' +
+          '<span class="ask-option-desc">' + o[1] + '</span>' +
+        '</span></button>';
     }).join('');
-    if (state === 'done') {
-      return '<div class="turn-process">' +
-        '<button class="process-head" type="button" aria-expanded="false">' +
-        '<span class="process-icon">✓</span>' +
-        '<span class="process-summary">已完成 · 4 步 · 12 秒</span>' +
-        '<span class="process-caret">⌄</span></button>' +
-        '<div class="process-list">' + steps + '</div></div>';
-    }
-    return '<div class="turn-process open">' +
-      '<button class="process-head" type="button" aria-expanded="true">' +
-      '<span class="process-icon spin">◌</span>' +
-      '<span class="process-summary">深度思考中 · 4 步</span>' +
-      '<span class="process-caret">⌄</span></button>' +
-      '<div class="process-list">' + steps + '</div></div>';
+    return '<div class="ask-card">' +
+      '<div class="ask-head"><span class="ask-icon">?</span><span class="ask-title">有个问题想问你</span></div>' +
+      '<div class="ask-eyebrow">请确认</div>' +
+      '<div class="ask-prompt">你说的「不理解」是指哪一部分？我好直接帮你解决：</div>' +
+      '<div class="ask-options">' + options + '</div>' +
+    '</div>';
   }
 
   function renderChat(state) {
@@ -366,9 +400,12 @@
       box.classList.add('hidden');
       box.innerHTML = '';
       row.classList.remove('is-busy');
+      row.classList.remove('is-asking');
       send.classList.remove('is-stop');
       send.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
       textarea.placeholder = '发消息，或问我任何问题…';
+      $('askHint').classList.add('hidden');
+      $('askStatus').classList.add('hidden');
       stop.classList.add('hidden');
       regen.classList.add('hidden');
       return;
@@ -377,16 +414,20 @@
     hero.classList.add('hidden');
     box.classList.remove('hidden');
     var done = state === 'done';
+    var asking = state === 'asking';
+    var userText = asking ? '这篇作文我不理解' : '把这个月的学习笔记整理成复习提纲，按章节汇总。';
+    var innerText = done ? ANSWER : (asking ? '' : PARTIAL);
     box.innerHTML =
-      '<div class="msg user">把这个月的学习笔记整理成复习提纲，按章节汇总。</div>' +
+      '<div class="msg user">' + userText + '</div>' +
       '<div class="msg assistant">' +
         '<div class="msg-meta"><span class="avatar">✦</span><span>ThinkBuddy</span></div>' +
         '<div class="msg-body">' +
-          processHTML(state) +
-          '<div class="msg-inner">' + (done ? ANSWER : PARTIAL) + '</div>' +
+          thinkHTML(state) +
+          (asking ? askCardHTML() : '') +
+          '<div class="msg-inner">' + innerText + '</div>' +
           '<div class="msg-foot' + (done ? '' : ' hidden') + '">' +
-            '<span>4 步 · 12 秒</span>' +
-            '<div class="msg-foot-actions"><button>复制</button><button>重新生成</button></div>' +
+            '<span>12 秒</span>' +
+            '<div class="msg-foot-actions"><button>复制</button><button>导出 Word</button><button>重新生成</button></div>' +
           '</div>' +
         '</div>' +
       '</div>';
@@ -396,21 +437,26 @@
     send.innerHTML = done
       ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>'
       : '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>';
-    textarea.placeholder = done ? '发消息，或问我任何问题…' : '正在思考…';
+    textarea.placeholder = asking ? '输入回答…' : (done ? '发消息，或问我任何问题…' : '正在思考…');
+    $('askHint').classList.toggle('hidden', !asking);
+    $('askStatus').classList.toggle('hidden', !asking);
+    row.classList.toggle('is-asking', asking);
     stop.classList.toggle('hidden', done);
     regen.classList.toggle('hidden', !done);
+    if (asking) box.scrollTop = box.scrollHeight;   // 让提问卡片完整进入视口
 
-    // 过程条展开/收起 + 单行步骤展开（验收页复刻真实交互）
-    box.querySelectorAll('.process-head').forEach(function (head) {
+    // 思考块折叠 + 提问选项单选（验收页复刻真实交互）
+    box.querySelectorAll('.think-head').forEach(function (head) {
       head.onclick = function () {
         var open = head.parentNode.classList.toggle('open');
         head.setAttribute('aria-expanded', open ? 'true' : 'false');
       };
     });
-    box.querySelectorAll('.step').forEach(function (step) {
-      step.onclick = function () {
-        var expanded = step.classList.toggle('expanded');
-        step.querySelector('.step-caret').textContent = expanded ? '⌃' : '⌄';
+    box.querySelectorAll('.ask-option').forEach(function (btn) {
+      btn.onclick = function () {
+        var was = btn.classList.contains('selected');
+        box.querySelectorAll('.ask-option').forEach(function (b) { b.classList.remove('selected'); });
+        if (!was) btn.classList.add('selected');
       };
     });
   }
@@ -620,7 +666,7 @@
     return [parseInt(s.slice(0, 2), 16), parseInt(s.slice(2, 4), 16), parseInt(s.slice(4, 6), 16)];
   }
   function setTheme(v) {
-    var t = THEMES[v] || THEMES.dark, r = document.documentElement.style, c = hexRgb(t.primary);
+    var t = THEMES[v] || THEMES.light, r = document.documentElement.style, c = hexRgb(t.primary);
     r.setProperty('--primary', t.primary);
     r.setProperty('--bg', t.bg);
     r.setProperty('--surface', t.surface);
@@ -659,7 +705,7 @@
     seg.querySelector('[data-drawer="closed"]').classList.add('active');
   };
 
-  setTheme('dark');
+  setTheme('light');
   renderSessions();
   renderChat('done');
   showPage('task');

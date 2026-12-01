@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.util.Base64
 import android.util.Log
 import android.view.Gravity
 import android.view.View
@@ -779,6 +780,42 @@ class MainActivity : AppCompatActivity() {
         @android.webkit.JavascriptInterface
         fun setRuntimeUrl(url: String) {
             Prefs(this@MainActivity).runtimeUrl = url.trim()
+        }
+
+        /**
+         * H5「导出 Word」：base64 → filesDir/exports/，再用 FileProvider
+         * 打开 / 分享。Word 正文通常几十 KB，远低于 Binder 事务上限；
+         * 照片不走这条路（落盘后给同源 URL），避免大 payload 卡住 bridge。
+         */
+        @android.webkit.JavascriptInterface
+        fun saveFile(base64: String, fileName: String, mime: String) {
+            Thread {
+                try {
+                    val bytes = Base64.decode(base64, Base64.DEFAULT)
+                    val safe = fileName
+                        .replace(Regex("""[\\/:*?"<>|]"""), "-")
+                        .take(80).ifBlank { "document" }
+                    val dir = File(filesDir, "exports").apply { mkdirs() }
+                    val out = File(dir, safe)
+                    out.writeBytes(bytes)
+                    val uri = FileProvider.getUriForFile(
+                        this@MainActivity, "$packageName.fileprovider", out
+                    )
+                    runOnUiThread {
+                        val view = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, mime.ifBlank { "application/octet-stream" })
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        val opened = runCatching {
+                            startActivity(Intent.createChooser(view, safe))
+                        }.isSuccess
+                        if (!opened) toast("已保存：$safe")
+                    }
+                } catch (e: Exception) {
+                    Log.e("ThinkBuddy", "saveFile failed", e)
+                    runOnUiThread { toast("保存文件失败") }
+                }
+            }.start()
         }
     }
 

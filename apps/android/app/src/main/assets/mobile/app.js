@@ -50,12 +50,16 @@
   var selectedPersona = null;
   var loaded = { practice: false, skills: false, experts: false, sessions: false };
 
-  // 当前轮的「深度思考」过程条状态
+  // 当前轮的「深度思考」文字流状态
   var processNode = null;
   var processSteps = 0;
   var processHasError = false;
   var turnStartedAt = 0;
   var sessionsCache = [];
+
+  // 待答问题（wait_for_input / ask_user）：题目、已选答案、卡片节点、等待计时
+  var pendingAsk = null;
+  var askTimerId = null;
 
   // 「我的」页 / 设置面板状态
   var accountState = { logged: false, name: '', endpoint: '', count: 0 };
@@ -166,9 +170,11 @@
         root.setProperty('--accent-line', 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',.38)');
       }
     }
-    var bg = (t && t.bg) || '#0B1120';
+    // 无 Bridge（浏览器预览）时以白色为默认；真机由 theme() 的 bg 决定，
+    // 因此只有手机系统处于深色模式才会落到 dark。
+    var bg = (t && t.bg) || '#F5F7FB';
     var rgb = hexToRgb(bg);
-    var lum = rgb ? (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) : 15;
+    var lum = rgb ? (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) : 246;
     document.documentElement.setAttribute('data-theme', lum > 140 ? 'light' : 'dark');
   }
 
@@ -302,6 +308,13 @@
     };
   }
 
+  // 属于「正在进行的 turn」的帧：切回会话后靠它们把 UI 恢复成生成态。
+  var LIVE_FRAME_TYPES = {
+    content: 1, thinking: 1, observation: 1, tool_call: 1, tool_result: 1,
+    stage_start: 1, stage_end: 1, progress: 1, sources: 1, result: 1,
+    wait_for_input: 1, error: 1, protocol_error: 1
+  };
+
   function handleFrame(frame) {
     // 服务端可能直接发事件对象，也可能包一层 {event:...}/{data:...}。
     var ev = frame.event || frame.data || frame;
@@ -309,12 +322,25 @@
     if (!type) return;
     var content = pick(ev, 'content', 'text', 'delta', 'message') || pick(frame, 'content', 'text') || '';
     var meta = ev.metadata || ev.meta || frame.metadata || {};
+
+    // 切换会话后旧会话仍在跑的帧会继续到达。后端 subscribe_session 只订阅
+    // 事件流、不会 cancel，这里必须按 session_id 丢弃，否则会串到新会话 DOM。
+    var frameSession = ev.session_id || frame.session_id || meta.session_id;
+    if (frameSession && sessionId && String(frameSession) !== String(sessionId)) return;
+
     var seq = Number(ev.seq !== undefined ? ev.seq : (frame.seq || 0));
     var incomingTurn = ev.turn_id || frame.turn_id || meta.turn_id;
     if (incomingTurn) turnId = incomingTurn;
     if (seq > 0) {
       if (seq <= lastSeq && type !== 'done') return;   // 幂等：不重复应用旧事件
       lastSeq = seq;
+    }
+    // 从历史会话切回、且该会话有活跃 turn 时，重订阅会立刻推帧；
+    // streaming 已被 resetTurnState 清零，需要在这里恢复，done 帧再收尾。
+    if (LIVE_FRAME_TYPES[type] && !streaming) {
+      streaming = true;
+      turnStartedAt = turnStartedAt || Date.now();
+      setSendingState(true);
     }
 
     switch (type) {
@@ -403,23 +429,23 @@
   // querySelector('.msg-body') / ('.msg-inner')，全部返回 null 并抛错，
   // 导致工具卡、答案卡、富媒体全部静默丢失。这里统一补齐完整骨架。
   function makeProcess() {
-    var proc = el('div', 'turn-process open');
-    var head = el('button', 'process-head');
+    var block = el('div', 'think-block open');
+    var head = el('button', 'think-head');
     head.type = 'button';
     head.setAttribute('aria-expanded', 'true');
-    var icon = el('span', 'process-icon spin', '◌');
-    var summary = el('span', 'process-summary', '正在思考…');
-    var caret = el('span', 'process-caret', '⌄');
+    var icon = el('span', 'think-icon spin', '◌');
+    var label = el('span', 'think-label', '思考中…');
+    var caret = el('span', 'think-caret', '⌄');
     head.appendChild(icon);
-    head.appendChild(summary);
+    head.appendChild(label);
     head.appendChild(caret);
     head.onclick = function () {
-      var open = proc.classList.toggle('open');
+      var open = block.classList.toggle('open');
       head.setAttribute('aria-expanded', open ? 'true' : 'false');
     };
-    proc.appendChild(head);
-    proc.appendChild(el('div', 'process-list'));
-    return proc;
+    block.appendChild(head);
+    block.appendChild(el('div', 'think-stream'));
+    return block;
   }
 
   function ensureAssistant() {
@@ -457,27 +483,26 @@
 
   function updateProcessHead(done) {
     if (!processNode || !processNode.isConnected) return;
-    var head = processNode.querySelector('.process-head');
-    var icon = head.querySelector('.process-icon');
-    var summary = head.querySelector('.process-summary');
+    var icon = processNode.querySelector('.think-icon');
+    var label = processNode.querySelector('.think-label');
     var secs = Math.max(1, Math.round((Date.now() - (turnStartedAt || Date.now())) / 1000));
     if (done) {
       icon.textContent = processHasError ? '!' : '✓';
       icon.classList.remove('spin');
-      summary.textContent = processSteps
-        ? '已完成 · ' + processSteps + ' 步 · ' + secs + ' 秒'
-        : '已完成 · ' + secs + ' 秒';
+      label.textContent = (processHasError ? '思考中断' : '已思考') + ' · ' + secs + ' 秒';
     } else {
       icon.textContent = '◌';
       icon.classList.add('spin');
-      summary.textContent = processSteps ? ('深度思考中 · ' + processSteps + ' 步') : '正在思考…';
+      label.textContent = '思考中…';
     }
   }
 
-  function appendStep(kind, label, text) {
+  // 思考 / 观察 / 工具 / 阶段帧全部汇入同一段连续文字，保持参考图里
+  // 「低对比度、无边框、无卡片」的观感，而不是逐条罗列工具行。
+  function appendThought(text, isError) {
     ensureAssistant();
     // 迟到的帧可能落在 finishTurn 之后：此时 assistantNode 仍在，但
-    // processNode 已被置空，需要补挂一个过程条，避免 querySelector 抛错。
+    // processNode 已被置空，需要补挂一个思考块，避免 querySelector 抛错。
     if (!processNode || !processNode.isConnected) {
       var oldBody = assistantNode && assistantNode.querySelector('.msg-body');
       processNode = makeProcess();
@@ -488,22 +513,13 @@
         else oldBody.appendChild(processNode);
       }
     }
-    var list = processNode.querySelector('.process-list');
-    var step = el('div', 'step step--' + kind);
-    var iconText = kind === 'think' ? '✳' : (kind === 'error' ? '!' : '▸');
-    step.appendChild(el('span', 'step-icon', iconText));
-    step.appendChild(el('span', 'step-label', label));
-    var body = el('span', 'step-text', text || '处理中…');
-    var caret = el('span', 'step-caret', '⌄');
-    step.appendChild(body);
-    step.appendChild(caret);
-    step.onclick = function () {
-      var expanded = step.classList.toggle('expanded');
-      caret.textContent = expanded ? '⌃' : '⌄';
-    };
-    list.appendChild(step);
+    var value = String(text || '').trim();
+    if (!value) return;
+    var stream = processNode.querySelector('.think-stream');
+    if (stream.textContent) stream.appendChild(document.createTextNode('\n'));
+    stream.appendChild(document.createTextNode(value));
     processSteps++;
-    if (kind === 'error') processHasError = true;
+    if (isError) processHasError = true;
     updateProcessHead(false);
     scrollBottom();
   }
@@ -511,15 +527,14 @@
   function appendAssistant(text, mode) {
     if (!text) return;
     ensureAssistant();
-    if (mode === 'thinking') { appendStep('think', '思考', text); return; }
-    if (mode === 'observation') { appendStep('tool', '观察', text); return; }
+    if (mode === 'thinking' || mode === 'observation') { appendThought(text); return; }
     var inner = assistantNode.querySelector('.msg-inner');
     inner.appendChild(document.createTextNode(text));
     scrollBottom();
   }
 
   function appendToolCard(label, text, kind) {
-    appendStep(kind || 'tool', label, text);
+    appendThought(text || label, kind === 'error');
   }
 
   function scrollBottom() {
@@ -556,13 +571,64 @@
     var actions = el('div', 'msg-foot-actions');
     var copy = el('button', '', '复制');
     copy.onclick = function () { copyText(node.querySelector('.msg-inner').textContent); };
+    var word = el('button', '', '导出 Word');
+    word.onclick = function () { exportWord(node); };
     var regen = el('button', '', '重新生成');
     regen.onclick = function () { regenerate(); };
     actions.appendChild(copy);
+    actions.appendChild(word);
     actions.appendChild(regen);
     foot.appendChild(left);
     foot.appendChild(actions);
     foot.classList.remove('hidden');
+  }
+
+  // 生成 Word 不走技能路线：内置 docx 技能声明 requires.sandbox=shell，
+  // 手机 PRoot 里没有 bwrap、也没开 DEEPTUTOR_SANDBOX_ALLOW_SUBPROCESS，
+  // 该技能会被判为 unavailable。后端 /api/documents/export/docx 是纯
+  // python-docx（requirements/core.txt 已含），不依赖代码沙箱，直接可用。
+  async function exportWord(node) {
+    var inner = node && node.querySelector('.msg-inner');
+    var text = inner ? inner.textContent.trim() : '';
+    if (!text) { toast('这条回复没有可导出的正文'); return; }
+    var title = (text.split(/\n/)[0] || 'ThinkBuddy 回复').slice(0, 60);
+    toast('正在生成 Word…');
+    var blob = null;
+    try {
+      var res = await fetch('/api/documents/export/docx', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: title, content: text })
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      blob = await res.blob();
+    } catch (e) {
+      toast('导出失败：' + (e && e.message ? e.message : '引擎未就绪'));
+      return;
+    }
+    var filename = title + '.docx';
+    // 原生 bridge：base64 交给 Kotlin 落盘并用 FileProvider 打开/分享。
+    // Binder 参数有大小上限，但 Word 正文通常几十 KB，远低于照片场景。
+    if (hasBridge() && window.ThinkBuddy.saveFile) {
+      var reader = new FileReader();
+      reader.onload = function () {
+        var b64 = String(reader.result).split(',')[1] || '';
+        window.ThinkBuddy.saveFile(b64, filename,
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+      };
+      reader.onerror = function () { toast('文件读取失败'); };
+      reader.readAsDataURL(blob);
+      return;
+    }
+    // 桌面预览 / 无 bridge 时退回浏览器下载
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 30000);
   }
 
   // ── 只读生成物：visualize / math_animator / video_lesson ──────────
@@ -598,61 +664,266 @@
     }
   }
 
+  // 从对象里按候选键取第一个非空标量；比 pick() 更适合结构化的 ask_user 字段。
+  function field(obj) {
+    for (var i = 1; i < arguments.length; i++) {
+      var v = obj && obj[arguments[i]];
+      if (v !== undefined && v !== null && v !== '' && typeof v !== 'object') return String(v);
+    }
+    return '';
+  }
+
+  function closestClass(node, cls) {
+    while (node && node !== document) {
+      if (node.classList && node.classList.contains(cls)) return node;
+      node = node.parentNode;
+    }
+    return null;
+  }
+
+  // wait_for_input 帧的 metadata.ask_user 与后端 AskUserPayload 同构：
+  //   { intro?, questions: [{ id, prompt, header?, multi_select,
+  //       allow_free_text, placeholder?, options: [{ label, description }] }] }
+  // 同时兼容旧版扁平的 meta.options / choices。
+  function normaliseAsk(meta, fallback) {
+    var raw = meta && (meta.ask_user || meta.askUser);
+    var questions = [];
+    if (raw && Array.isArray(raw.questions)) {
+      raw.questions.forEach(function (q, idx) {
+        if (!q || typeof q !== 'object') return;
+        var options = [];
+        arr(q.options).forEach(function (o) {
+          if (typeof o === 'string') {
+            if (o.trim()) options.push({ label: o.trim(), description: '' });
+          } else if (o && typeof o === 'object') {
+            var label = field(o, 'label', 'text', 'title', 'name', 'content');
+            if (label) options.push({
+              label: label,
+              description: field(o, 'description', 'desc', 'hint', 'sub', 'detail')
+            });
+          }
+        });
+        questions.push({
+          id: field(q, 'id', 'questionId', 'question_id') || ('q' + (idx + 1)),
+          header: field(q, 'header') || '请确认',
+          prompt: field(q, 'prompt', 'question', 'text', 'content') || fallback || '请作答',
+          intro: field(raw, 'intro'),
+          options: options,
+          multi: q.multi_select === true,
+          freeText: q.allow_free_text !== false,
+          placeholder: field(q, 'placeholder') || '输入回答…'
+        });
+      });
+    }
+    if (!questions.length) {
+      var flat = arr(meta && (meta.options || meta.choices || meta.questions));
+      var legacy = [];
+      flat.forEach(function (o) {
+        if (typeof o === 'string') {
+          if (o.trim()) legacy.push({ label: o.trim(), description: '' });
+        } else if (o && typeof o === 'object') {
+          var l = field(o, 'label', 'text', 'title', 'name', 'content', 'question', 'prompt');
+          if (l) legacy.push({ label: l, description: field(o, 'description', 'desc', 'hint', 'sub') });
+        }
+      });
+      questions.push({
+        id: field(meta, 'question_id', 'questionId') || 'q1',
+        header: '请确认',
+        prompt: fallback || '请作答',
+        intro: '',
+        options: legacy,
+        multi: false,
+        freeText: true,
+        placeholder: '输入回答…'
+      });
+    }
+    return questions;
+  }
+
   function showAnswerCard(question, meta) {
     var wrap = ensureAssistant();
-    var card = el('div', 'answer-card');
-    card.appendChild(el('div', 'q', question || '请作答'));
-    var options = arr(meta.options || meta.choices || meta.questions);
-    options.forEach(function (opt) {
-      var label = safeText(opt);
-      // 题目对象带 id 时必须回传 answers（questionId 是后端配对答案的唯一键），
-      // 只回 text 会让多题追问对不上号。
-      var questionId = (opt && typeof opt === 'object')
-        ? String(opt.id || opt.questionId || opt.question_id || '')
-        : '';
-      var btn = el('button', '', label);
-      btn.onclick = function () { submitReply(label, questionId); card.remove(); };
-      card.appendChild(btn);
-    });
-    if (!options.length) {
-      var input = el('input', 'quiz-input');
-      input.placeholder = '输入你的回答';
-      var submit = el('button', 'quiz-submit', '提交');
-      submit.onclick = function () {
-        var value = input.value.trim();
-        if (!value) return;
-        submitReply(value, String(meta.question_id || meta.questionId || ''));
-        card.remove();
-      };
-      card.appendChild(input);
-      card.appendChild(submit);
-    }
+    var questions = normaliseAsk(meta, question);
     var body = wrap.querySelector('.msg-body');
     var foot = body.querySelector('.msg-foot');
-    if (foot) body.insertBefore(card, foot); else body.appendChild(card);
+    var nodes = [];
+
+    questions.forEach(function (q, idx) {
+      var card = el('div', 'ask-card');
+      var head = el('div', 'ask-head');
+      head.appendChild(el('span', 'ask-icon', '?'));
+      head.appendChild(el('span', 'ask-title', '有个问题想问你'));
+      card.appendChild(head);
+      card.appendChild(el('div', 'ask-eyebrow', q.header));
+      var promptText = (idx === 0 && q.intro)
+        ? q.intro + '\n' + q.prompt
+        : q.prompt;
+      card.appendChild(el('div', 'ask-prompt', promptText));
+      if (q.options.length) {
+        var list = el('div', 'ask-options');
+        q.options.forEach(function (o) {
+          var btn = el('button', 'ask-option');
+          btn.type = 'button';
+          btn.appendChild(el('span', 'ask-radio'));
+          var txt = el('span', 'ask-option-text');
+          txt.appendChild(el('span', 'ask-option-label', o.label));
+          if (o.description) txt.appendChild(el('span', 'ask-option-desc', o.description));
+          btn.appendChild(txt);
+          btn.onclick = function () { chooseAskOption(q, o.label, btn); };
+          list.appendChild(btn);
+        });
+        card.appendChild(list);
+      }
+      if (q.multi) {
+        var confirm = el('button', 'ask-confirm', '确认选择');
+        confirm.type = 'button';
+        confirm.onclick = function () { commitAskQuestion(q); };
+        card.appendChild(confirm);
+      }
+      if (foot) body.insertBefore(card, foot); else body.appendChild(card);
+      nodes.push(card);
+    });
+
+    pendingAsk = {
+      questions: questions,
+      answers: {},
+      multi: {},
+      nodes: nodes,
+      startedAt: Date.now()
+    };
+    setAskingState(true);
     scrollBottom();
   }
 
-  function submitReply(text, questionId) {
+  function chooseAskOption(q, label, btn) {
+    if (!pendingAsk) return;
+    if (q.multi) {
+      var list = pendingAsk.multi[q.id] || (pendingAsk.multi[q.id] = []);
+      var at = list.indexOf(label);
+      if (at >= 0) list.splice(at, 1); else list.push(label);
+      btn.classList.toggle('selected', at < 0);
+      return;
+    }
+    pendingAsk.answers[q.id] = label;
+    var card = closestClass(btn, 'ask-card');
+    if (card) {
+      card.querySelectorAll('.ask-option').forEach(function (b) { b.classList.remove('selected'); });
+      btn.classList.add('selected');
+    }
+    commitAskIfReady();
+  }
+
+  function commitAskQuestion(q) {
+    if (!pendingAsk) return;
+    var list = pendingAsk.multi[q.id] || [];
+    if (!list.length) { toast('请至少选一项'); return; }
+    pendingAsk.answers[q.id] = list.join('、');
+    commitAskIfReady();
+  }
+
+  function commitAskIfReady() {
+    if (!pendingAsk) return;
+    var missing = null;
+    for (var i = 0; i < pendingAsk.questions.length; i++) {
+      if (pendingAsk.answers[pendingAsk.questions[i].id] === undefined) {
+        missing = pendingAsk.questions[i];
+        break;
+      }
+    }
+    if (missing) {
+      var node = pendingAsk.nodes[pendingAsk.questions.indexOf(missing)];
+      if (node && node.scrollIntoView) {
+        try { node.scrollIntoView({ block: 'nearest' }); }
+        catch (_) { node.scrollIntoView(); }
+      }
+      toast('请继续回答下一题');
+      return;
+    }
+    submitPendingAsk();
+  }
+
+  function submitPendingAsk() {
+    if (!pendingAsk) return;
     if (!turnId) { toast('本轮尚未就绪'); return; }
-    var payload = {
+    var answers = pendingAsk.questions.map(function (q) {
+      return { questionId: q.id, text: String(pendingAsk.answers[q.id] || '') };
+    });
+    var display = answers.map(function (a) { return a.text; }).filter(Boolean).join('、');
+    // 后端 _clean_answers 只认 questionId + text，多题必须一次批量回传。
+    wsSend({
       type: 'submit_user_reply', protocol_version: '2.0',
-      turn_id: turnId, command_id: uid()
-    };
-    if (questionId) payload.answers = [{ questionId: questionId, text: text }];
-    else payload.text = text;
-    wsSend(payload);
-    appendMessage('user', text);
+      turn_id: turnId, command_id: uid(), answers: answers
+    });
+    if (display) appendMessage('user', display);
+    // 只清卡片与待答态：本轮还没结束，assistantNode / processNode 必须留着，
+    // 否则后续 content 帧会另起一条消息，done 帧也找不到节点去折叠思考块。
+    clearPendingAsk();
+  }
+
+  function clearPendingAsk() {
+    if (pendingAsk) {
+      pendingAsk.nodes.forEach(function (n) {
+        if (n && n.parentNode) n.parentNode.removeChild(n);
+      });
+    }
+    pendingAsk = null;
+    setAskingState(false);
+  }
+
+  function setAskingState(on) {
+    var hint = $('askHint');
+    var status = $('askStatus');
+    if (hint) hint.classList.toggle('hidden', !on);
+    if (status) status.classList.toggle('hidden', !on);
+    var input = $('input');
+    if (input) input.placeholder = on ? '输入回答…' : '发消息，或问我任何问题…';
+    var row = $('composerRow');
+    if (row) row.classList.toggle('is-asking', !!on);
+    clearInterval(askTimerId);
+    askTimerId = null;
+    if (on && pendingAsk) {
+      var first = pendingAsk.questions[0];
+      var text = $('askStatusText');
+      if (text) text.textContent = first ? (first.prompt || '有个问题想问你') : '有个问题想问你';
+      var tick = function () {
+        var timer = $('askTimer');
+        if (!timer || !pendingAsk) return;
+        var s = Math.max(0, Math.floor((Date.now() - pendingAsk.startedAt) / 1000));
+        timer.textContent = Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
+      };
+      tick();
+      askTimerId = setInterval(tick, 1000);
+    }
+  }
+
+  // 切换 / 新建会话时把「当前轮」的全部前端状态一次性复位。
+  // 后端不会因为切会话 cancel turn；但前端若不复位：streaming 恒为 true
+  // （输入框卡在「正在思考…」）、assistantNode 指向已被清空的旧 DOM、
+  // pendingAsk 计时器仍在跑 —— 表现就是「切回去后生成被中断」。
+  function resetTurnState() {
+    clearPendingAsk();
+    clearTimeout(sendMessage._watchdog);
+    streaming = false;
+    assistantNode = null;
+    processNode = null;
+    processSteps = 0;
+    processHasError = false;
+    turnStartedAt = 0;
+    turnId = null;
+    lastSeq = 0;
+    setSendingState(false);
+    $('stopBtn').classList.add('hidden');
+    $('regenBtn').classList.add('hidden');
   }
 
   function finishTurn() {
     streaming = false;
+    clearPendingAsk();                 // 轮次结束，待答卡片与计时一并失效
     var secs = Math.max(1, Math.round((Date.now() - (turnStartedAt || Date.now())) / 1000));
     if (processNode && processNode.isConnected) {
       updateProcessHead(true);
-      if (processSteps === 0) processNode.classList.add('hidden');   // 纯聊天回复不显示过程条
+      if (processSteps === 0) processNode.classList.add('hidden');   // 纯聊天回复不显示思考块
       else if (processHasError) processNode.classList.add('open');     // 出错时保持展开
-      else processNode.classList.remove('open');                       // 完成后收成一行
+      else processNode.classList.remove('open');                       // 完成后折叠成一行
     }
     if (assistantNode) buildFoot(assistantNode, secs);
     assistantNode = null;
@@ -674,7 +945,8 @@
     btn.setAttribute('aria-label', busy ? '停止生成' : '发送');
     btn.onclick = busy ? stopTurn : sendMessage;
     var input = $('input');
-    if (input) input.placeholder = busy ? '正在思考…' : '发消息，或问我任何问题…';
+    if (input) input.placeholder = pendingAsk ? '输入回答…'
+      : (busy ? '正在思考…' : '发消息，或问我任何问题…');
     var row = $('composerRow');
     if (row) row.classList.toggle('is-busy', !!busy);
   }
@@ -733,6 +1005,27 @@
     var input = $('input');
     var text = input.value.trim();
     if (!text && !pendingPhoto) return;
+
+    // 待答问题态：输入栏里的文字就是自由文本答案，不发起新一轮 turn。
+    // wait_for_input 之后 streaming 仍为 true，所以这个分支必须排在
+    // 「正在生成中」的拦截之前。
+    if (pendingAsk) {
+      if (!text) return;
+      var target = null;
+      for (var ai = 0; ai < pendingAsk.questions.length; ai++) {
+        var q = pendingAsk.questions[ai];
+        if (pendingAsk.answers[q.id] === undefined) { target = q; break; }
+      }
+      if (!target) { submitPendingAsk(); return; }
+      if (!target.freeText) { toast('该题只能从选项中选择'); return; }
+      pendingAsk.answers[target.id] = text;
+      input.value = '';
+      input.style.height = 'auto';
+      appendMessage('user', text);
+      commitAskIfReady();
+      return;
+    }
+
     if (streaming) { toast('正在生成中，可先点■停止'); return; }
 
     var imageUrl = pendingPhoto;
@@ -895,6 +1188,7 @@
   async function openSession(id) {
     var data = await apiGet(['/api/sessions/' + encodeURIComponent(id)]);
     if (!data) { toast('加载会话失败'); return; }
+    resetTurnState();
     sessionId = id;
     $('messages').innerHTML = '';
     var messages = arr(data.messages || (data.session && data.session.messages) || data.items);
@@ -908,14 +1202,16 @@
     var label = $('view-task') && $('view-task').querySelector('.topbar-title');
     if (label) label.textContent = title || 'ThinkBuddy';
     renderSessions($('searchInput') ? $('searchInput').value.trim() : '');
-    lastSeq = 0;
-    turnId = null;
+    // 重新订阅目标会话的活跃 turn：后端 subscribe_session 不重放历史消息、
+    // 也不 cancel，正好把切走期间仍在生成的事件续上，done 帧会正常收尾。
+    if (ws && ws.readyState === 1) {
+      wsSend({ type: 'subscribe_session', protocol_version: '2.0', session_id: id, after_seq: 0 });
+    }
   }
 
   function newChat() {
+    resetTurnState();
     sessionId = null;
-    turnId = null;
-    lastSeq = 0;
     $('messages').innerHTML = '';
     $('messages').classList.add('hidden');
     // 回到 hero 大字
@@ -1040,6 +1336,9 @@
   //   /api/skills/list            本地已安装技能（内嵌，约 5 个）
   //   /api/skills/hub/catalog    SkillHub 在线目录（约 100 个）
   // 两类都进同一列表，选中状态存在 selectedSkills，发送时随 turn 一起带上。
+  // 后端 missing 是技术标签（如 'sandbox: shell'），展示时翻成用户能懂的话；
+  // 原始值仍保留在 title 里，便于排查。
+  var MISSING_LABELS = { 'sandbox': '需要本地代码执行环境', 'sandbox: shell': '需要本地代码执行环境' };
   async function loadSkills() {
     loaded.skills = true;
     var box = $('skillList');
@@ -1066,15 +1365,29 @@
       var title = safeText(pick(row, 'display_name', 'title', 'label', 'summary')) || name;
       var desc = safeText(pick(row, 'description', 'summary', 'desc', 'short_description')) || entry.origin;
       var origin = entry.origin;
+      // /api/skills/list 会返回 available / missing（requires.sandbox=shell
+      // 的技能在无 bwrap 的手机上为 false）。字段缺失时按可用处理，兼容旧运行包。
+      var unavailable = row.available === false;
+      var online = origin === 'SkillHub';
+      var blocked = unavailable || online;
       var selected = selectedSkills.indexOf(name) >= 0;
-      var item = el('button', 'card-item' + (selected ? ' selected' : ''));
+      var item = el('button', 'card-item' + (selected ? ' selected' : '') + (blocked ? ' disabled-item' : ''));
       item.type = 'button';
-      item.appendChild(el('span', 'card-icon', '⚡'));
+      item.appendChild(el('span', 'card-icon', blocked ? '⛔' : '⚡'));
       var info = el('div', 'card-info');
       info.appendChild(el('div', 'card-title', title + (selected ? ' ✓' : '')));
-      info.appendChild(el('div', 'card-desc', origin + ' · ' + desc));
+      var reason = arr(row.missing).map(function (m) {
+        return MISSING_LABELS[String(m)] || String(m);
+      }).join('、') || '需要本地代码执行环境';
+      var hint = unavailable ? ('不可用 · ' + reason)
+        : (online ? '在线目录 · 需先安装（手机端暂不支持）' : origin + ' · ' + desc);
+      var descEl = el('div', 'card-desc', hint);
+      if (unavailable) descEl.title = String(arr(row.missing).join(', ') || 'unavailable');
+      info.appendChild(descEl);
       item.appendChild(info);
       item.onclick = function () {
+        if (unavailable) { toast('该技能需要本地代码执行环境，手机端未启用'); return; }
+        if (online) { toast('在线技能需先安装，手机端暂不支持'); return; }
         var at = selectedSkills.indexOf(name);
         if (at >= 0) selectedSkills.splice(at, 1); else selectedSkills.push(name);
         var isSel = selectedSkills.indexOf(name) >= 0;

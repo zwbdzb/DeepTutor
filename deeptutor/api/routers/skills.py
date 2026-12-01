@@ -133,6 +133,18 @@ async def delete_tag(tag: str) -> dict[str, str]:
 async def list_skills() -> dict[str, list[dict[str, object]]]:
     service = get_skill_service()
     own_items = [info.to_dict() for info in service.list_skills()]
+    # requires.sandbox=shell 的技能（docx/pdf/pptx/xlsx）在没有 bwrap、
+    # 也没开 ALLOW_SUBPROCESS 的环境里会被判为不可用。把状态一并下发，
+    # 避免客户端「看着能选、选了没反应」。summary_entries() 复用服务层
+    # 同一套 _availability() 判定，不在这里另写一套规则。
+    availability = {
+        entry.name: (entry.available, list(entry.missing))
+        for entry in service.summary_entries()
+    }
+    for item in own_items:
+        ok, missing = availability.get(str(item.get("name")), (True, []))
+        item["available"] = ok
+        item["missing"] = missing
     user = get_current_user()
     from deeptutor.services.skill.runtime import library_workspace
 
@@ -143,6 +155,8 @@ async def list_skills() -> dict[str, list[dict[str, object]]]:
     for assigned in assigned_skill_infos(user.id):
         if assigned.get("name") in own_names:
             continue
+        assigned.setdefault("available", True)
+        assigned.setdefault("missing", [])
         merged.append(assigned)
     return {"skills": merged}
 
