@@ -171,9 +171,8 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
             </button>
           </div>
-          <div class="composer-foot">
+          <div class="composer-foot" id="composerFoot">
             <button id="stopBtn" class="text-btn hidden">■ 停止生成</button>
-            <button id="regenBtn" class="text-btn hidden">↻ 重新生成</button>
           </div>
         </div>
       </section>
@@ -392,7 +391,7 @@
 
   function renderChat(state) {
     var hero = $('hero'), box = $('messages');
-    var row = $('composerRow'), send = $('sendBtn'), stop = $('stopBtn'), regen = $('regenBtn');
+    var row = $('composerRow'), send = $('sendBtn'), stop = $('stopBtn'), foot = $('composerFoot');
     var textarea = row.querySelector('textarea');
 
     if (state === 'empty') {
@@ -407,7 +406,7 @@
       $('askHint').classList.add('hidden');
       $('askStatus').classList.add('hidden');
       stop.classList.add('hidden');
-      regen.classList.add('hidden');
+      foot.classList.add('hidden');
       return;
     }
 
@@ -426,8 +425,11 @@
           (asking ? askCardHTML() : '') +
           '<div class="msg-inner">' + innerText + '</div>' +
           '<div class="msg-foot' + (done ? '' : ' hidden') + '">' +
-            '<span>12 秒</span>' +
-            '<div class="msg-foot-actions"><button>复制</button><button>导出 Word</button><button>重新生成</button></div>' +
+            '<span class="msg-foot-time">12 秒</span>' +
+            '<div class="msg-foot-actions">' +
+              '<button class="msg-action" type="button"><span class="msg-action-icon">⧉</span><span>复制</span></button>' +
+              '<button class="msg-action" type="button"><span class="msg-action-icon">↻</span><span>重新生成</span></button>' +
+            '</div>' +
           '</div>' +
         '</div>' +
       '</div>';
@@ -441,8 +443,8 @@
     $('askHint').classList.toggle('hidden', !asking);
     $('askStatus').classList.toggle('hidden', !asking);
     row.classList.toggle('is-asking', asking);
-    stop.classList.toggle('hidden', done);
-    regen.classList.toggle('hidden', !done);
+    stop.classList.toggle('hidden', done || asking);   // 待答时也不在生成
+    foot.classList.toggle('hidden', done || asking);   // 空闲时输入栏下方不留空条
     if (asking) box.scrollTop = box.scrollHeight;   // 让提问卡片完整进入视口
 
     // 思考块折叠 + 提问选项单选（验收页复刻真实交互）

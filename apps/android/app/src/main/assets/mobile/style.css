@@ -194,11 +194,14 @@ button:focus-visible, input:focus-visible, textarea:focus-visible,
   padding: var(--sp-3) var(--sp-4) var(--sp-4);
   display: flex; flex-direction: column; gap: var(--sp-4);
   scrollbar-width: thin; scrollbar-color: var(--border) transparent;
+  overscroll-behavior: contain;
 }
 .msg {
   max-width: 100%; font-size: var(--fs-md); line-height: 1.68;
   word-break: normal; overflow-wrap: break-word;
+  animation: msg-in 260ms var(--ease) both;
 }
+@keyframes msg-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .msg.user,
 .msg.assistant,
 .msg.system { padding: var(--sp-3) var(--sp-4); border-radius: var(--r-lg); }
@@ -237,12 +240,27 @@ button:focus-visible, input:focus-visible, textarea:focus-visible,
 .msg-body { display: flex; flex-direction: column; gap: var(--sp-3); }
 .msg-foot {
   display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2);
-  padding-top: var(--sp-2); border-top: 1px solid var(--border-soft);
+  padding-top: var(--sp-3); border-top: 1px solid var(--border-soft);
   color: var(--text-mute); font-size: var(--fs-xs);
+  animation: foot-in 220ms var(--ease) both;
 }
-.msg-foot-actions { display: flex; gap: var(--sp-3); }
-.msg-foot button { color: var(--text-sub); font-size: var(--fs-xs); }
-.msg-foot button:active { color: var(--accent); }
+.msg-foot-time { flex: 0 0 auto; white-space: nowrap; letter-spacing: .2px; }
+.msg-foot-actions { display: flex; gap: var(--sp-2); flex-wrap: wrap; justify-content: flex-end; }
+.msg-action {
+  display: inline-flex; align-items: center; gap: 5px;
+  min-height: 30px; padding: 0 var(--sp-3);
+  border: 1px solid var(--border-soft); border-radius: var(--r-full);
+  background: var(--surface-2); color: var(--text-sub); font-size: var(--fs-xs);
+  white-space: nowrap; user-select: none; -webkit-user-select: none;
+  transition: transform var(--t-fast), background var(--t-fast),
+              color var(--t-fast), border-color var(--t-fast);
+}
+.msg-action-icon { font-size: 13px; line-height: 1; }
+.msg-action:active {
+  transform: scale(.95); background: var(--accent-soft);
+  color: var(--accent); border-color: var(--accent-line);
+}
+@keyframes foot-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 
 /* ── 深度思考：低对比度的连续推理文字（参考手机端设计）───────────── */
 .think-block { display: flex; flex-direction: column; gap: var(--sp-2); }
@@ -480,8 +498,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible,
 .text-btn {
   font-size: var(--fs-sm); color: var(--text-sub);
   padding: var(--sp-1) var(--sp-3); min-height: 28px;
+  border-radius: var(--r-full); user-select: none; -webkit-user-select: none;
+  transition: color var(--t-fast), background var(--t-fast), transform var(--t-fast);
 }
-.text-btn:active { color: var(--accent); }
+.text-btn:active { color: var(--accent); background: var(--accent-soft); transform: scale(.96); }
 
 /* ── 底部 Tab ─────────────────────────────────────────────────────── */
 .tabbar {
@@ -911,7 +931,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible,
 .theme-swatch.is-active { border-color: var(--accent-line); background: var(--accent-soft); }
 .theme-dot {
   width: 26px; height: 26px; border-radius: 50%;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .18);
+  box-shadow: inset 0 0 0 1px var(--border-soft);
 }
 .theme-name { font-size: var(--fs-xs); color: var(--text-sub); }
 .theme-swatch.is-active .theme-name { color: var(--text); font-weight: 650; }

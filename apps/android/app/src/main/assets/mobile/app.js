@@ -308,13 +308,6 @@
     };
   }
 
-  // 属于「正在进行的 turn」的帧：切回会话后靠它们把 UI 恢复成生成态。
-  var LIVE_FRAME_TYPES = {
-    content: 1, thinking: 1, observation: 1, tool_call: 1, tool_result: 1,
-    stage_start: 1, stage_end: 1, progress: 1, sources: 1, result: 1,
-    wait_for_input: 1, error: 1, protocol_error: 1
-  };
-
   function handleFrame(frame) {
     // 服务端可能直接发事件对象，也可能包一层 {event:...}/{data:...}。
     var ev = frame.event || frame.data || frame;
@@ -322,25 +315,17 @@
     if (!type) return;
     var content = pick(ev, 'content', 'text', 'delta', 'message') || pick(frame, 'content', 'text') || '';
     var meta = ev.metadata || ev.meta || frame.metadata || {};
-
-    // 切换会话后旧会话仍在跑的帧会继续到达。后端 subscribe_session 只订阅
-    // 事件流、不会 cancel，这里必须按 session_id 丢弃，否则会串到新会话 DOM。
-    var frameSession = ev.session_id || frame.session_id || meta.session_id;
-    if (frameSession && sessionId && String(frameSession) !== String(sessionId)) return;
-
     var seq = Number(ev.seq !== undefined ? ev.seq : (frame.seq || 0));
+    // 切到别的会话后，原会话的帧仍会从同一条 WS 推来。不按 session 过滤，
+    // 它们会被渲染进当前窗口（串台）并改写 turnId。新会话首帧时 sessionId
+    // 还是 null，此时放行，交给下面的 session 事件补上真实 id。
+    var incomingSession = ev.session_id || frame.session_id || meta.session_id;
+    if (incomingSession && sessionId && String(incomingSession) !== String(sessionId)) return;
     var incomingTurn = ev.turn_id || frame.turn_id || meta.turn_id;
     if (incomingTurn) turnId = incomingTurn;
     if (seq > 0) {
       if (seq <= lastSeq && type !== 'done') return;   // 幂等：不重复应用旧事件
       lastSeq = seq;
-    }
-    // 从历史会话切回、且该会话有活跃 turn 时，重订阅会立刻推帧；
-    // streaming 已被 resetTurnState 清零，需要在这里恢复，done 帧再收尾。
-    if (LIVE_FRAME_TYPES[type] && !streaming) {
-      streaming = true;
-      turnStartedAt = turnStartedAt || Date.now();
-      setSendingState(true);
     }
 
     switch (type) {
@@ -561,74 +546,31 @@
     ta.remove();
   }
 
+  // 回答结束后的操作条：轻量胶囊按钮 + 按压反馈，跟在每条回复末尾。
+  function footAction(icon, label, onClick) {
+    var btn = el('button', 'msg-action');
+    btn.type = 'button';
+    btn.appendChild(el('span', 'msg-action-icon', icon));
+    btn.appendChild(el('span', '', label));
+    btn.onclick = onClick;
+    return btn;
+  }
+
   function buildFoot(node, secs) {
     var foot = node.querySelector('.msg-foot');
     if (!foot) return;
     foot.innerHTML = '';
-    var left = el('span', '', processSteps
+    var left = el('span', 'msg-foot-time', processSteps
       ? (processSteps + ' 步 · ' + secs + ' 秒')
       : (secs + ' 秒'));
     var actions = el('div', 'msg-foot-actions');
-    var copy = el('button', '', '复制');
-    copy.onclick = function () { copyText(node.querySelector('.msg-inner').textContent); };
-    var word = el('button', '', '导出 Word');
-    word.onclick = function () { exportWord(node); };
-    var regen = el('button', '', '重新生成');
-    regen.onclick = function () { regenerate(); };
-    actions.appendChild(copy);
-    actions.appendChild(word);
-    actions.appendChild(regen);
+    actions.appendChild(footAction('⧉', '复制', function () {
+      copyText(node.querySelector('.msg-inner').textContent);
+    }));
+    actions.appendChild(footAction('↻', '重新生成', function () { regenerate(); }));
     foot.appendChild(left);
     foot.appendChild(actions);
     foot.classList.remove('hidden');
-  }
-
-  // 生成 Word 不走技能路线：内置 docx 技能声明 requires.sandbox=shell，
-  // 手机 PRoot 里没有 bwrap、也没开 DEEPTUTOR_SANDBOX_ALLOW_SUBPROCESS，
-  // 该技能会被判为 unavailable。后端 /api/documents/export/docx 是纯
-  // python-docx（requirements/core.txt 已含），不依赖代码沙箱，直接可用。
-  async function exportWord(node) {
-    var inner = node && node.querySelector('.msg-inner');
-    var text = inner ? inner.textContent.trim() : '';
-    if (!text) { toast('这条回复没有可导出的正文'); return; }
-    var title = (text.split(/\n/)[0] || 'ThinkBuddy 回复').slice(0, 60);
-    toast('正在生成 Word…');
-    var blob = null;
-    try {
-      var res = await fetch('/api/documents/export/docx', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: title, content: text })
-      });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      blob = await res.blob();
-    } catch (e) {
-      toast('导出失败：' + (e && e.message ? e.message : '引擎未就绪'));
-      return;
-    }
-    var filename = title + '.docx';
-    // 原生 bridge：base64 交给 Kotlin 落盘并用 FileProvider 打开/分享。
-    // Binder 参数有大小上限，但 Word 正文通常几十 KB，远低于照片场景。
-    if (hasBridge() && window.ThinkBuddy.saveFile) {
-      var reader = new FileReader();
-      reader.onload = function () {
-        var b64 = String(reader.result).split(',')[1] || '';
-        window.ThinkBuddy.saveFile(b64, filename,
-          'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-      };
-      reader.onerror = function () { toast('文件读取失败'); };
-      reader.readAsDataURL(blob);
-      return;
-    }
-    // 桌面预览 / 无 bridge 时退回浏览器下载
-    var url = URL.createObjectURL(blob);
-    var a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(function () { URL.revokeObjectURL(url); }, 30000);
   }
 
   // ── 只读生成物：visualize / math_animator / video_lesson ──────────
@@ -895,26 +837,6 @@
     }
   }
 
-  // 切换 / 新建会话时把「当前轮」的全部前端状态一次性复位。
-  // 后端不会因为切会话 cancel turn；但前端若不复位：streaming 恒为 true
-  // （输入框卡在「正在思考…」）、assistantNode 指向已被清空的旧 DOM、
-  // pendingAsk 计时器仍在跑 —— 表现就是「切回去后生成被中断」。
-  function resetTurnState() {
-    clearPendingAsk();
-    clearTimeout(sendMessage._watchdog);
-    streaming = false;
-    assistantNode = null;
-    processNode = null;
-    processSteps = 0;
-    processHasError = false;
-    turnStartedAt = 0;
-    turnId = null;
-    lastSeq = 0;
-    setSendingState(false);
-    $('stopBtn').classList.add('hidden');
-    $('regenBtn').classList.add('hidden');
-  }
-
   function finishTurn() {
     streaming = false;
     clearPendingAsk();                 // 轮次结束，待答卡片与计时一并失效
@@ -931,7 +853,6 @@
     clearTimeout(sendMessage._watchdog);
     setSendingState(false);
     $('stopBtn').classList.add('hidden');
-    $('regenBtn').classList.toggle('hidden', !sessionId);
     if (!loaded.sessions) { loaded.sessions = true; loadSessions(); }
   }
 
@@ -1056,7 +977,6 @@
     ensureAssistant();          // 立刻显示「正在思考…」过程条
     setSendingState(true);
     $('stopBtn').classList.remove('hidden');
-    $('regenBtn').classList.add('hidden');
     if (!wsSend(payload)) {
       // 连接没就绪：给一条常驻的系统提示，用户才知道是「没连上引擎」，
       // 而不是「发了消息但 AI 不理我」。
@@ -1185,10 +1105,33 @@
     });
   }
 
+  // 切会话前必须把「本轮」的状态清干净：streaming 卡在 true 会让输入被
+  // 「正在生成中」拦住；assistantNode / processNode 仍指向被 innerHTML=''
+  // 摘掉的游离节点，后续帧会重新建节点贴到新会话窗口里（串台）；
+  // turnId 留着还会把别的会话的 turn 当成当前轮去 stop。
+  function resetTurnState() {
+    streaming = false;
+    assistantNode = null;
+    processNode = null;
+    processSteps = 0;
+    processHasError = false;
+    turnId = null;
+    lastSeq = 0;
+    clearTimeout(sendMessage._watchdog);
+    clearPendingAsk();
+    setSendingState(false);
+    var stop = $('stopBtn');
+    if (stop) stop.classList.add('hidden');
+  }
+
   async function openSession(id) {
+    var switching = String(id) !== String(sessionId || '');
+    // 原会话不主动 cancel：它还在后端跑，切回来要靠重放拿回完整内容。
+    // 这里只复位本地渲染状态，避免两路帧写进同一个窗口。
+    if (switching) resetTurnState();
+
     var data = await apiGet(['/api/sessions/' + encodeURIComponent(id)]);
     if (!data) { toast('加载会话失败'); return; }
-    resetTurnState();
     sessionId = id;
     $('messages').innerHTML = '';
     var messages = arr(data.messages || (data.session && data.session.messages) || data.items);
@@ -1202,23 +1145,30 @@
     var label = $('view-task') && $('view-task').querySelector('.topbar-title');
     if (label) label.textContent = title || 'ThinkBuddy';
     renderSessions($('searchInput') ? $('searchInput').value.trim() : '');
-    // 重新订阅目标会话的活跃 turn：后端 subscribe_session 不重放历史消息、
-    // 也不 cancel，正好把切走期间仍在生成的事件续上，done 帧会正常收尾。
+    lastSeq = 0;
+    turnId = null;
+    // 重新绑定订阅：后端只按 turn 推送，WS 没断就不会再走 onopen 里那段
+    // subscribe。不重订的话，切回一个仍在生成的会话只能看到半截历史。
     if (ws && ws.readyState === 1) {
       wsSend({ type: 'subscribe_session', protocol_version: '2.0', session_id: id, after_seq: 0 });
     }
+    setSendingState(false);
   }
 
   function newChat() {
-    resetTurnState();
+    // 新建对话等于放弃当前轮：显式停掉，避免它在后台继续跑、再被 session
+    // 过滤成永远到不了的幽灵帧。停止用的是当前 turnId，所以要在复位前发。
+    if (streaming && turnId) {
+      wsSend({ type: 'cancel_turn', protocol_version: '2.0', turn_id: turnId, command_id: uid() });
+    }
     sessionId = null;
+    resetTurnState();
     $('messages').innerHTML = '';
     $('messages').classList.add('hidden');
     // 回到 hero 大字
     $('hero').classList.remove('hidden');
     var label = $('view-task') && $('view-task').querySelector('.topbar-title');
     if (label) label.textContent = 'ThinkBuddy';
-    $('regenBtn').classList.add('hidden');
     renderSessions('');
   }
 
@@ -1336,9 +1286,6 @@
   //   /api/skills/list            本地已安装技能（内嵌，约 5 个）
   //   /api/skills/hub/catalog    SkillHub 在线目录（约 100 个）
   // 两类都进同一列表，选中状态存在 selectedSkills，发送时随 turn 一起带上。
-  // 后端 missing 是技术标签（如 'sandbox: shell'），展示时翻成用户能懂的话；
-  // 原始值仍保留在 title 里，便于排查。
-  var MISSING_LABELS = { 'sandbox': '需要本地代码执行环境', 'sandbox: shell': '需要本地代码执行环境' };
   async function loadSkills() {
     loaded.skills = true;
     var box = $('skillList');
@@ -1365,29 +1312,15 @@
       var title = safeText(pick(row, 'display_name', 'title', 'label', 'summary')) || name;
       var desc = safeText(pick(row, 'description', 'summary', 'desc', 'short_description')) || entry.origin;
       var origin = entry.origin;
-      // /api/skills/list 会返回 available / missing（requires.sandbox=shell
-      // 的技能在无 bwrap 的手机上为 false）。字段缺失时按可用处理，兼容旧运行包。
-      var unavailable = row.available === false;
-      var online = origin === 'SkillHub';
-      var blocked = unavailable || online;
       var selected = selectedSkills.indexOf(name) >= 0;
-      var item = el('button', 'card-item' + (selected ? ' selected' : '') + (blocked ? ' disabled-item' : ''));
+      var item = el('button', 'card-item' + (selected ? ' selected' : ''));
       item.type = 'button';
-      item.appendChild(el('span', 'card-icon', blocked ? '⛔' : '⚡'));
+      item.appendChild(el('span', 'card-icon', '⚡'));
       var info = el('div', 'card-info');
       info.appendChild(el('div', 'card-title', title + (selected ? ' ✓' : '')));
-      var reason = arr(row.missing).map(function (m) {
-        return MISSING_LABELS[String(m)] || String(m);
-      }).join('、') || '需要本地代码执行环境';
-      var hint = unavailable ? ('不可用 · ' + reason)
-        : (online ? '在线目录 · 需先安装（手机端暂不支持）' : origin + ' · ' + desc);
-      var descEl = el('div', 'card-desc', hint);
-      if (unavailable) descEl.title = String(arr(row.missing).join(', ') || 'unavailable');
-      info.appendChild(descEl);
+      info.appendChild(el('div', 'card-desc', origin + ' · ' + desc));
       item.appendChild(info);
       item.onclick = function () {
-        if (unavailable) { toast('该技能需要本地代码执行环境，手机端未启用'); return; }
-        if (online) { toast('在线技能需先安装，手机端暂不支持'); return; }
         var at = selectedSkills.indexOf(name);
         if (at >= 0) selectedSkills.splice(at, 1); else selectedSkills.push(name);
         var isSel = selectedSkills.indexOf(name) >= 0;
@@ -2023,8 +1956,10 @@
   function bind() {
     setSendingState(false);
     $('stopBtn').onclick = stopTurn;
-    $('regenBtn').onclick = regenerate;
-    $('drawerNewChat').onclick = function () {
+    // 历史抽屉的「新对话」只在部分布局出现；缺失时必须跳过，
+    // 否则 bind() 会在这里抛错，后面的发送/会话/抽屉绑定全部失效。
+    var drawerNew = $('drawerNewChat');
+    if (drawerNew) drawerNew.onclick = function () {
       $('sessionDrawer').classList.add('hidden');
       newChat();
     };
