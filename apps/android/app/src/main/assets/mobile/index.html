@@ -144,7 +144,7 @@
           <span class="pi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></span>
           <span>外观</span>
         </span>
-        <span class="pi-value"><span class="pi-hint" id="appearanceHint">墨黑 · 100%</span><span class="pi-chev">›</span></span>
+        <span class="pi-value"><span class="pi-hint" id="appearanceHint">浅色</span><span class="pi-chev">›</span></span>
       </button>
 
       <button class="profile-item" id="prefsGeneral">
@@ -193,21 +193,20 @@
   </button>
 </nav>
 
-<!-- ═══ 历史对话抽屉 ═══ -->
-<div class="drawer hidden" id="sessionDrawer">
-  <div class="drawer-head">
-    <div class="drawer-logo"><span class="mark">✦</span><b>ThinkBuddy</b></div>
-    <button class="drawer-close" id="closeDrawer" aria-label="关闭">×</button>
+<!-- ═══ 历史对话抽屉：云形标识 + 描边胶囊按钮 + 纯文字任务列表 ═══ -->
+<div class="drawer hidden drawer--sessions" id="sessionDrawer">
+  <div class="drawer-head drawer-head--sessions">
+    <button class="drawer-identity" id="closeDrawer" aria-label="关闭历史对话">
+      <svg class="cloud-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7.2 18.5h9.6a4.2 4.2 0 0 0 .4-8.38 5.6 5.6 0 0 0-10.77-1.1A4.75 4.75 0 0 0 7.2 18.5Z"/></svg>
+      <b>ThinkBuddy</b>
+      <span class="drawer-chevron" aria-hidden="true">⌄</span>
+    </button>
   </div>
   <button class="drawer-newchat" id="drawerNewChat">
-    <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-    新对话
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>
+    <span>新建对话</span>
   </button>
-  <div class="drawer-search">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
-    <input type="search" id="searchInput" placeholder="搜索历史对话">
-  </div>
-  <div class="drawer-section-title">历史对话</div>
+  <div class="drawer-section-title drawer-section-title--tasks">任务 <span aria-hidden="true">⌄</span></div>
   <div class="drawer-list" id="sessionList"></div>
 </div>
 

@@ -51,29 +51,28 @@
   --t-normal: 260ms var(--ease);
 }
 
-/* 手机系统深色模式：同样是中性灰阶，不带蓝/紫色相 */
+/* 深色外观：纯黑底色 + 中性灰阶，不带任何彩色相。
+   原生 theme() 注入的内联变量优先级更高；无 Bridge 时本规则即完整兜底。 */
 :root[data-theme="dark"] {
-  /* 基准色兜底：真机由原生 theme() 写内联变量（优先级高于本规则）；
-     无 Bridge 的预览环境只翻 data-theme 时，也能得到一套完整、可读的深色。 */
-  --bg:             #111827;
-  --surface:        #1F2937;
-  --text:           #F3F4F6;
-  --sub:            #9CA3AF;
-  --divider:        #374151;
+  --bg:             #000000;
+  --surface:        #000000;
+  --text:           #FFFFFF;
+  --sub:            #A1A1AA;
+  --divider:        #2A2A2A;
 
-  --bg-elev:        #1F2937;
-  --surface-2:      #273244;
-  --surface-3:      #374151;
-  --text-mute:      #6B7280;
-  --primary:        #E9EEF8;
-  --accent:         #E9EEF8;
-  --on-accent:      #111827;
-  --accent-soft:    rgba(233, 238, 248, .12);
-  --accent-line:    rgba(233, 238, 248, .28);
-  --border-soft:    rgba(233, 238, 248, .12);
+  --bg-elev:        #0A0A0A;
+  --surface-2:      #171717;
+  --surface-3:      #262626;
+  --text-mute:      #7A7A7A;
+  --primary:        #FFFFFF;
+  --accent:         #FFFFFF;
+  --on-accent:      #000000;
+  --accent-soft:    rgba(255, 255, 255, .10);
+  --accent-line:    rgba(255, 255, 255, .28);
+  --border-soft:    rgba(255, 255, 255, .12);
   --user-bubble:    var(--surface-2);
   --assistant-bubble: var(--surface);
-  --shadow-card:    0 6px 22px rgba(0, 0, 0, .22);
+  --shadow-card:    0 6px 22px rgba(0, 0, 0, .5);
 }
 
 /* ── Reset / Base ─────────────────────────────────────────────────── */
@@ -908,6 +907,42 @@ button:focus-visible, input:focus-visible, textarea:focus-visible,
   flex: 0 0 auto; align-self: center; font-size: var(--fs-xs);
   color: var(--accent); background: var(--accent-soft);
   padding: 2px 7px; border-radius: var(--r-full);
+}
+
+/* ── 历史抽屉：云形标识 + 描边胶囊 + 纯文字任务列表 ─────────────
+   参考图是极简样式：不显示搜索框、图标、摘要、时间和数字角标，
+   只保留一行行任务名；当前会话用浅灰圆角底标出。 ────────────── */
+.drawer--sessions { background: var(--bg); }
+.drawer-head--sessions { justify-content: flex-start; padding-bottom: var(--sp-1); }
+.drawer-identity {
+  display: flex; align-items: center; gap: 8px;
+  min-height: 44px; padding: 0 2px;
+  font-size: var(--fs-xl); font-weight: 500; color: var(--text);
+}
+.drawer-identity .cloud-mark { width: 24px; height: 24px; flex: 0 0 auto; }
+.drawer-chevron { font-size: 17px; line-height: 1; color: var(--text-sub); margin-left: 2px; }
+.drawer--sessions .drawer-newchat {
+  min-height: 46px; margin: var(--sp-3) var(--sp-5) var(--sp-5);
+  border: 1px solid var(--border); border-radius: var(--r-full);
+  background: var(--bg-elev); color: var(--text); font-weight: 500;
+}
+.drawer--sessions .drawer-newchat:active { background: var(--surface-2); }
+.drawer-section-title--tasks {
+  padding: 0 var(--sp-5) var(--sp-2);
+  font-size: var(--fs-md); font-weight: 500; color: var(--text-sub);
+  letter-spacing: 0;
+}
+.drawer-section-title--tasks span { margin-left: 3px; font-size: 13px; }
+.drawer--sessions .drawer-list { padding: 0 var(--sp-4); }
+.drawer--sessions .session-item {
+  display: block; padding: 11px var(--sp-3); margin-bottom: 3px;
+  border: 0; border-radius: var(--r-sm); background: transparent;
+  font-size: var(--fs-md); color: var(--text); line-height: 1.5;
+}
+.drawer--sessions .session-item.current { background: var(--surface-2); border: 0; }
+.drawer--sessions .session-item-title {
+  font-size: var(--fs-md); font-weight: 400;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
 /* ── 设置面板（外观 / 通用 / 主机 / 帮助与关于）───────────────────── */

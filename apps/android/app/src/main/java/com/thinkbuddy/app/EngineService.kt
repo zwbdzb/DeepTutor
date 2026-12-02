@@ -64,7 +64,7 @@ class EngineService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Builder(this, App.CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_owl)
             .setContentTitle(getString(R.string.notification_title))
             .setContentText(text)
             .setOngoing(true)

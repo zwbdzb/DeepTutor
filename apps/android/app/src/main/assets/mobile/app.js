@@ -76,15 +76,11 @@
   var modelActiveProfile = '';  // 账号默认 profile（后端 active.profile_id）
   var selectedLLM = null;   // 用户手动选择 {profile_id, model_id, model_name}；null=跟随默认
 
-  // 单色设计：主题色板只提供黑白灰阶，界面永不出现彩色强调。
+  // 外观只有两档：浅色（当前白底）/ 深色（纯黑底）。字体跟随系统，不做字号设置。
   // 与原生 MainActivity.THEME_COLORS / THEME_NAMES 一一对应。
   var THEME_PRESETS = [
-    { name: '墨黑', color: '#111827' },
-    { name: '纯黑', color: '#000000' },
-    { name: '玄灰', color: '#1F2937' },
-    { name: '深灰', color: '#374151' },
-    { name: '岩灰', color: '#4B5563' },
-    { name: '石板', color: '#0F172A' }
+    { name: '浅色', color: '#111827' },
+    { name: '深色', color: '#000000' }
   ];
 
   // ── 小工具 ──────────────────────────────────────────────────────
@@ -251,7 +247,7 @@
   // 「我的」页右侧提示：跟着真实状态走，不写死文案。
   function refreshProfileHints() {
     var appear = $('appearanceHint');
-    if (appear) appear.textContent = themePresetName() + ' · ' + Math.round(fontScale() * 100) + '%';
+    if (appear) appear.textContent = themePresetName();
     var host = $('hostHint');
     if (host) {
       host.textContent = engineReady === true ? '引擎就绪'
@@ -1409,7 +1405,7 @@
     });
   }
 
-  // ── 会话列表（分组卡片 + 相对时间 + 当前会话高亮）──────────────
+  // ── 会话列表（纯文字任务行 + 当前会话灰底高亮）────────────────
   function parseTime(value) {
     if (value === null || value === undefined || value === '') return 0;
     if (typeof value === 'number' || /^\d+$/.test(String(value))) {
@@ -1418,28 +1414,6 @@
     }
     var d = new Date(value);
     return isNaN(d.getTime()) ? 0 : d.getTime();
-  }
-
-  function relativeTime(ts) {
-    if (!ts) return '';
-    var diff = Date.now() - ts;
-    if (diff < 0) return '刚刚';
-    if (diff < 60000) return '刚刚';
-    if (diff < 3600000) return Math.floor(diff / 60000) + ' 分钟前';
-    if (diff < 86400000) return Math.floor(diff / 3600000) + ' 小时前';
-    if (diff < 7 * 86400000) return Math.floor(diff / 86400000) + ' 天前';
-    var d = new Date(ts);
-    return (d.getMonth() + 1) + '月' + d.getDate() + '日';
-  }
-
-  function groupKey(ts) {
-    if (!ts) return 2;
-    var diff = Date.now() - ts;
-    var startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
-    if (ts >= startOfToday.getTime()) return 0;             // 今天
-    if (diff < 7 * 86400000) return 1;                      // 最近 7 天
-    return 2;                                              // 更早
   }
 
   async function loadSessions() {
@@ -1460,49 +1434,25 @@
         .toLowerCase().indexOf(keyword) >= 0;
     });
     if (!rows.length) {
-      list.appendChild(el('div', 'drawer-empty', keyword ? '没有匹配的对话' : '还没有会话，点上面的「新对话」开始吧'));
+      list.appendChild(el('div', 'drawer-empty', keyword ? '没有匹配的对话' : '还没有会话，点上面的「新建对话」开始吧'));
       return;
     }
 
-    var groups = [
-      { label: '今天', items: [] },
-      { label: '最近 7 天', items: [] },
-      { label: '更早', items: [] }
-    ];
-    rows.forEach(function (row) {
-      var ts = parseTime(pick(row, 'updated_at', 'created_at', 'last_active', 'updatedAt'));
-      groups[groupKey(ts)].items.push({ row: row, ts: ts });
+    rows.sort(function (a, b) {
+      return parseTime(pick(b, 'updated_at', 'created_at', 'last_active', 'updatedAt')) -
+             parseTime(pick(a, 'updated_at', 'created_at', 'last_active', 'updatedAt'));
     });
-    groups[1].items.sort(function (a, b) { return b.ts - a.ts; });
-    groups[2].items.sort(function (a, b) { return b.ts - a.ts; });
-
-    groups.forEach(function (group) {
-      if (!group.items.length) return;
-      list.appendChild(el('div', 'session-group-title', group.label));
-      group.items.forEach(function (entry) {
-        var row = entry.row;
-        var id = String(pick(row, 'id', 'session_id', 'sourceId') || '');
-        if (!id) return;
-        var title = safeText(pick(row, 'title', 'name', 'subject')) || '未命名会话';
-        var preview = safeText(pick(row, 'summary', 'preview', 'last_message', 'subtitle'));
-        var count = pick(row, 'message_count', 'messages_count', 'turn_count');
-
-        var item = el('div', 'session-item' + (id === String(sessionId) ? ' current' : ''));
-        item.appendChild(el('div', 'session-icon', '💬'));
-        var main = el('div', 'session-main');
-        main.appendChild(el('span', 'session-item-title', title));
-        var sub = el('div', 'session-sub');
-        sub.appendChild(el('span', '', preview || '对话记录'));
-        if (entry.ts) sub.appendChild(el('small', '', '· ' + relativeTime(entry.ts)));
-        main.appendChild(sub);
-        item.appendChild(main);
-        if (count) item.appendChild(el('span', 'session-badge', String(count)));
-        item.onclick = function () {
-          openSession(id);
-          $('sessionDrawer').classList.add('hidden');
-        };
-        list.appendChild(item);
-      });
+    rows.forEach(function (row) {
+      var id = String(pick(row, 'id', 'session_id', 'sourceId') || '');
+      if (!id) return;
+      var title = safeText(pick(row, 'title', 'name', 'subject')) || '未命名会话';
+      var item = el('div', 'session-item' + (id === String(sessionId) ? ' current' : ''));
+      item.appendChild(el('span', 'session-item-title', title));
+      item.onclick = function () {
+        openSession(id);
+        $('sessionDrawer').classList.add('hidden');
+      };
+      list.appendChild(item);
     });
   }
 
@@ -2096,30 +2046,7 @@
     return item.name;
   }
 
-  function fontScale() {
-    try {
-      var v = Number(localStorage.getItem('tb-font-scale'));
-      return v >= 0.85 && v <= 1.2 ? v : 1;
-    } catch (_) { return 1; }
-  }
-
-  function applyFontScale() {
-    var s = fontScale();
-    var root = document.documentElement.style;
-    root.setProperty('--fs-base', Math.round(13 * s) + 'px');
-    root.setProperty('--fs-md', Math.round(14 * s) + 'px');
-    root.setProperty('--fs-lg', Math.round(15 * s) + 'px');
-    root.setProperty('--fs-xl', Math.round(17 * s) + 'px');
-  }
-
-  function setFontScale(value) {
-    try { localStorage.setItem('tb-font-scale', String(value)); } catch (_) { /* 隐私模式 */ }
-    applyFontScale();
-    refreshProfileHints();
-    toast('字号已调整为 ' + Math.round(value * 100) + '%');
-    renderSheet('appearance');
-  }
-
+  // 字体跟随手机系统：style.css 用系统字体栈，不再提供 H5 字号设置。
   function chooseTheme(index) {
     try { localStorage.setItem('tb-theme-index', String(index)); } catch (_) { /* 隐私模式 */ }
     if (hasBridge() && window.ThinkBuddy.setThemeIndex) {
@@ -2127,50 +2054,30 @@
       window.ThinkBuddy.setThemeIndex(index);
       return;
     }
-    // 浏览器预览：只在当前页预览主题色，不假装已经持久化。
+    // 浏览器预览：直接翻 data-theme 让整套深/浅色变量生效，不假装已经持久化。
+    document.documentElement.setAttribute('data-theme', index === 1 ? 'dark' : 'light');
     document.documentElement.style.setProperty('--primary', THEME_PRESETS[index].color);
     document.documentElement.style.setProperty('--accent', THEME_PRESETS[index].color);
     refreshProfileHints();
     renderSheet('appearance');
-    toast('已预览「' + THEME_PRESETS[index].name + '」主题色');
+    toast('已预览「' + THEME_PRESETS[index].name + '」外观');
   }
 
   function renderAppearance(body) {
-    var theme = sheetGroup('主题色');
-    var picker = el('div', 'theme-picker');
+    var mode = sheetGroup('深浅模式');
+    var row = sheetRow('外观', '深色为纯黑底色，浅色为白底；字体跟随手机系统。');
+    var seg = el('div', 'setting-seg');
     var current = themeIndexNow();
     THEME_PRESETS.forEach(function (preset, index) {
-      var btn = el('button', 'theme-swatch' + (index === current ? ' is-active' : ''));
+      var btn = el('button', 'setting-seg-btn' + (index === current ? ' is-active' : ''), preset.name);
       btn.type = 'button';
-      btn.setAttribute('aria-label', preset.name);
-      var dot = el('span', 'theme-dot');
-      dot.style.background = preset.color;
-      btn.appendChild(dot);
-      btn.appendChild(el('span', 'theme-name', preset.name));
+      btn.setAttribute('aria-pressed', index === current ? 'true' : 'false');
       btn.onclick = function () { chooseTheme(index); };
-      picker.appendChild(btn);
-    });
-    theme.card.appendChild(picker);
-    theme.card.appendChild(el('div', 'setting-note', '切换主题会重启当前界面，聊天记录不受影响。'));
-    body.appendChild(theme.wrap);
-
-    var font = sheetGroup('消息字号');
-    var fontRow = sheetRow('正文大小', '只影响聊天气泡里的正文。');
-    var seg = el('div', 'setting-seg');
-    [['小', 0.9], ['标准', 1], ['大', 1.1]].forEach(function (pair) {
-      var btn = el('button', 'setting-seg-btn' + (Math.abs(fontScale() - pair[1]) < 0.01 ? ' is-active' : ''), pair[0]);
-      btn.type = 'button';
-      btn.onclick = function () { setFontScale(pair[1]); };
       seg.appendChild(btn);
     });
-    fontRow.ctrl.appendChild(seg);
-    font.card.appendChild(fontRow.row);
-    body.appendChild(font.wrap);
-
-    var mode = sheetGroup('深浅模式');
-    var dark = document.documentElement.getAttribute('data-theme') !== 'light';
-    mode.card.appendChild(sheetStaticRow('当前外观', dark ? '深色' : '浅色'));
-    mode.card.appendChild(el('div', 'setting-note', '深浅跟随手机系统设置，在「显示 → 深色模式」里切换。'));
+    row.ctrl.appendChild(seg);
+    mode.card.appendChild(row.row);
+    mode.card.appendChild(el('div', 'setting-note', '切换会重启当前界面，聊天记录不受影响。'));
     body.appendChild(mode.wrap);
   }
 
@@ -2482,7 +2389,9 @@
     // 附件预览的 × ：没有它，图片一旦加进来就只能硬着头皮发出去。
     var attachRemove = $('attachRemove');
     if (attachRemove) attachRemove.onclick = clearPendingPhoto;
-    $('searchInput').addEventListener('input', function () { renderSessions(this.value.trim()); });
+    // 参考图的历史抽屉不带搜索框；老布局若仍有这个节点就继续支持筛选。
+    var sessionSearch = $('searchInput');
+    if (sessionSearch) sessionSearch.addEventListener('input', function () { renderSessions(this.value.trim()); });
 
     // 快捷场景：填入引导语并切换对应能力，不做后端不支持的假入口。
     document.querySelectorAll('.quick-chip').forEach(function (chip) {
@@ -2555,8 +2464,7 @@
       this.style.height = Math.min(this.scrollHeight, 108) + 'px';
     });
 
-    // 同步账号状态 + 版本号 + 本地字号
-    applyFontScale();
+    // 同步账号状态 + 版本号（字号跟随系统，无 H5 覆盖）
     syncAccountState();
     syncVersion();
     syncEngineState();

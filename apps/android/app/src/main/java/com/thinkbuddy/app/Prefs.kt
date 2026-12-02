@@ -22,7 +22,7 @@ class Prefs(context: Context) {
         get() = sp.getString("installed_version", "") ?: ""
         set(value) = sp.edit().putString("installed_version", value).apply()
 
-    /** dsh-Go 风格的六套主题色索引。 */
+    /** 外观索引：0=浅色（白底），1=深色（纯黑底）。 */
     var themeIndex: Int
         get() = sp.getInt("theme_index", 0)
         set(value) = sp.edit().putInt("theme_index", value).apply()
