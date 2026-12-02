@@ -50,6 +50,15 @@
 
 /* 手机系统深色模式：基准色由原生 theme() 注入，这里只补深色衍生层 */
 :root[data-theme="dark"] {
+  /* 基准色兜底：真机由原生 theme() 写内联变量（优先级高于本规则）；
+     无 Bridge 的预览环境只翻 data-theme 时，也能得到一套完整、可读的深色，
+     不会出现「卡片变深、页面还白」的混搭。 */
+  --bg:             #0B1120;
+  --surface:        #151E32;
+  --text:           #E9EEF8;
+  --sub:            #94A3B8;
+  --divider:        #25314A;
+
   --bg-elev:        #101A2E;
   --surface-2:      #1B2740;
   --surface-3:      #233150;
@@ -172,12 +181,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible,
   margin-top: calc(-1 * var(--sp-2));
 }
 .quick-row {
-  display: flex; gap: var(--sp-2); justify-content: center;
-  overflow-x: auto; width: 100%;
-  padding: var(--sp-2) 2px var(--sp-1);
-  scrollbar-width: none; -webkit-overflow-scrolling: touch;
+  display: flex; flex-wrap: wrap; gap: var(--sp-2); justify-content: center;
+  width: 100%; padding: var(--sp-2) 2px var(--sp-1);
 }
-.quick-row::-webkit-scrollbar { display: none; }
 .quick-chip {
   flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px;
   min-height: 36px; padding: 0 13px; border-radius: var(--r-full);
@@ -458,6 +464,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible,
   max-height: 108px; max-width: 180px; border-radius: var(--r-md);
   display: block; border: 1px solid var(--border-soft);
 }
+/* 附件右上角的移除按钮：深色蒙片在深浅两套主题下都清晰 */
+.attach-remove {
+  position: absolute; top: -6px; right: -6px;
+  width: 22px; height: 22px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 13px; line-height: 1;
+  color: #FFFFFF; background: rgba(15, 23, 42, .66);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, .28);
+}
+.attach-remove:active { background: rgba(15, 23, 42, .86); transform: scale(.92); }
 .composer-row {
   display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--sp-2);
   padding: var(--sp-2); border-radius: var(--r-xl);

@@ -1175,8 +1175,11 @@
   // ── 练习：practice / question / mastery_path ────────────────────
   async function loadPractice() {
     loaded.practice = true;
-    var summary = await apiGet(['/api/practice/summary']);
+    // 当前是 3 Tab 布局（任务 / 发现 / 我的），没有练习页入口。
+    // 节点缺失时直接退出，避免这里的 null 把整段 async 链条打断。
     var stats = $('practiceSummary');
+    if (!stats) return;
+    var summary = await apiGet(['/api/practice/summary']);
     stats.innerHTML = '';
     // 字段与 PracticeSummary 一一对应：due / reviewed_today / mistakes。
     // 不做「连续天数」「掌握主题」这类后端并不返回的数字，避免首页长期显示 —。
@@ -1971,6 +1974,9 @@
     $('topNewChat').onclick = newChat;
     $('modelPill').onclick = openModelDrawer;
     $('addBtn').onclick = pickImage;
+    // 附件预览的 × ：没有它，图片一旦加进来就只能硬着头皮发出去。
+    var attachRemove = $('attachRemove');
+    if (attachRemove) attachRemove.onclick = clearPendingPhoto;
     $('searchInput').addEventListener('input', function () { renderSessions(this.value.trim()); });
 
     // 快捷场景：填入引导语并切换对应能力，不做后端不支持的假入口。

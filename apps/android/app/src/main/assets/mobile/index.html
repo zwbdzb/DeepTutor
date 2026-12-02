@@ -3,121 +3,246 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>ThinkBuddy</title>
 <link rel="stylesheet" href="./style.css">
+<!--
+  真机入口。结构与 ui-preview.html 完全一致（v2 设计系统），
+  节点 id / class 与 app.js 的 DOM 依赖一一对应：
+    · .view 顺序 = setTab() 的索引：0 任务 / 1 发现 / 2 我的
+    · .tabbar .tab 必须带 data-tab="0|1|2"
+    · 抽屉与设置面板是 body 的直接子节点（position:absolute 贴满视口）
+  注意：不要再加第 4 个 .view —— setTab 按索引切 active，多一个就会错位。
+-->
 </head>
 <body>
 
-<!-- ═══ 1. 对话：chat / ask_questions / immersive_reading；只读消费 visualize / math_animator / video_lesson ═══ -->
-<section class="view active" id="view-chat">
-  <div class="subbar">
-    <button class="icon-btn" id="sessionsBtn" aria-label="会话列表">☰</button>
-    <div class="subbar-title" id="sessionTitle">新对话</div>
-    <button class="icon-btn" id="newChatBtn" aria-label="新对话">＋</button>
+<!-- ═══ Tab 0：任务（对话 / 待答 / 读读） ═══ -->
+<section class="view active" id="view-task">
+  <div class="topbar">
+    <button class="icon-btn" id="sessionsBtn" aria-label="打开历史对话">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    </button>
+    <div class="topbar-mid">
+      <div class="topbar-title">ThinkBuddy</div>
+      <div class="topbar-sub"><span class="conn-dot" id="connDot"></span><span id="connState">连接中…</span></div>
+    </div>
+    <button class="model-pill" id="modelPill" aria-label="选择模型">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>
+      <span id="modelShort">模型</span>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m7 10 5 5 5-5"/></svg>
+    </button>
+    <button class="icon-btn icon-btn--accent" id="topNewChat" aria-label="新建对话">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L8 18l-4 1 1-4z"/></svg>
+    </button>
   </div>
 
-  <div class="chip-row" id="capChips">
-    <button class="chip active" data-cap="chat">💬 对话</button>
-    <button class="chip" data-cap="ask_questions">🙋 被提问</button>
-    <button class="chip" data-cap="immersive_reading">📖 听读</button>
-    <button class="chip" data-cap="deep_question">🧪 出题</button>
-  </div>
-
-  <div class="picker-note" id="pickerNote"></div>
-
-  <div class="messages" id="messages">
-    <div class="welcome-card">
-      <div class="welcome-emoji">🎒</div>
-      <div class="welcome-title">开始一段学习</div>
-      <div class="welcome-sub">提问、刷题、听读短篇；可视化与视频课在这里只读查看。</div>
-      <div class="welcome-tags">
-        <span>对话</span><span>练习</span><span>技能</span><span>专家</span><span>拍照</span>
-      </div>
+  <div class="hero" id="hero">
+    <div class="hero-mark" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z"/><circle cx="19" cy="5" r="1.2" fill="currentColor" stroke="none"/></svg>
+    </div>
+    <div class="hero-text">ThinkBuddy，我帮你</div>
+    <div class="hero-sub">问点什么，或者从下面挑一个开始</div>
+    <div class="quick-row">
+      <button class="quick-chip" data-capability="chat"
+              data-prompt="用最通俗的方式讲讲这个概念：">✦ 讲解概念</button>
+      <button class="quick-chip" data-capability="chat"
+              data-prompt="帮我解这道题，先给思路再给步骤：">✎ 帮我解题</button>
+      <button class="quick-chip" data-capability="deep_question"
+              data-prompt="根据我最近学的内容出 5 道题，难度中等，每题给出答案与考点。">◈ 出几道题</button>
+      <button class="quick-chip" data-capability="immersive_reading"
+              data-prompt="陪我读一段材料，读完帮我提炼要点。">▤ 陪我读</button>
+      <button class="quick-chip" data-capability="ask_questions"
+              data-prompt="考考我：就我最近学的内容提问，等我回答后再点评。">? 考考我</button>
     </div>
   </div>
+
+  <div class="messages hidden" id="messages"></div>
 
   <div class="composer">
+    <div class="ask-status hidden" id="askStatus">
+      <span class="ask-status-label">继续回答</span>
+      <span class="ask-status-text" id="askStatusText"></span>
+      <span class="ask-status-timer" id="askTimer">0:00</span>
+    </div>
+
+    <div class="expert-bar hidden" id="expertBar">
+      <span class="expert-avatar">🎯</span>
+      <span class="expert-name" id="expertName"></span>
+      <button class="expert-close" id="expertClose" aria-label="取消专家">×</button>
+    </div>
+
+    <div class="skill-bar hidden" id="skillBar"></div>
+
     <div class="attach-preview hidden" id="attachPreview">
       <img id="attachThumb" alt="附件预览">
-      <button class="attach-remove" id="attachRemove">×</button>
+      <button class="attach-remove" id="attachRemove" aria-label="移除图片">×</button>
     </div>
-    <div class="composer-row">
-      <button class="icon-btn" id="attachBtn" aria-label="添加图片">📎</button>
-      <textarea id="input" rows="1" placeholder="输入你的问题…"></textarea>
-      <button class="send-btn" id="sendBtn" aria-label="发送">➤</button>
+
+    <div class="composer-row" id="composerRow">
+      <div class="ask-hint hidden" id="askHint">发送文字将回答待答问题</div>
+      <button class="composer-plus" id="addBtn" aria-label="添加图片">＋</button>
+      <textarea id="input" rows="1" placeholder="发消息，或问我任何问题…"></textarea>
+      <button class="composer-send" id="sendBtn" aria-label="发送">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+      </button>
     </div>
-    <div class="composer-foot">
-      <span id="connState">连接中…</span>
-      <span class="foot-actions">
-        <button id="stopBtn" class="text-btn hidden">停止</button>
+
+    <button class="composer-foot text-btn hidden" id="stopBtn">■ 停止生成</button>
+  </div>
+</section>
+
+<!-- ═══ Tab 1：发现（专家 / 技能） ═══ -->
+<section class="view" id="view-discover">
+  <div class="subbar"><div class="subbar-title">发现</div></div>
+  <div class="discover-tabs">
+    <button class="discover-tab active" data-pane="experts">专家</button>
+    <button class="discover-tab" data-pane="skills">技能</button>
+  </div>
+  <div class="scroll-body">
+    <div class="discover-pane" id="pane-experts">
+      <div class="discover-hint">专家以 persona 形式作用于对话，差异化靠角色而不是另一个对话框。</div>
+      <div class="card-list" id="expertList"></div>
+    </div>
+    <div class="discover-pane hidden" id="pane-skills">
+      <div class="discover-hint">选中的技能会随本轮对话一起发送（可多选）。</div>
+      <div class="card-list" id="skillList"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══ Tab 2：我的 ═══ -->
+<section class="view" id="view-profile">
+  <div class="subbar"><div class="subbar-title">我的</div></div>
+  <div class="scroll-body">
+    <button class="account-card" id="profileCard">
+      <span class="account-avatar" id="accountAvatar">TB</span>
+      <span class="account-main">
+        <span class="account-name" id="accountName">未登录</span>
+        <span class="account-sub" id="accountSub">点击登录 Tokengine</span>
+        <span class="account-meta hidden" id="accountMeta"></span>
       </span>
-    </div>
-  </div>
+      <span class="account-action" id="accountAction">登录</span>
+    </button>
 
-  <div class="drawer hidden" id="sessionDrawer">
-    <div class="drawer-head">
-      <span>会话</span><button class="icon-btn" id="closeDrawer">×</button>
-    </div>
-    <div class="drawer-list" id="sessionList"></div>
-  </div>
-</section>
-
-<!-- ═══ 2. 练习：mastery_path / practice / question（手机端最高价值） ═══ -->
-<section class="view" id="view-practice">
-  <div class="subbar"><div class="subbar-title">练习</div><button class="icon-btn" id="practiceRefresh">↻</button></div>
-  <div class="scroll-body">
-    <div class="stat-grid" id="practiceSummary">
-      <div class="stat"><b>—</b><span>今日待复习</span></div>
-      <div class="stat"><b>—</b><span>连续天数</span></div>
-      <div class="stat"><b>—</b><span>掌握主题</span></div>
+    <div class="metric-row">
+      <div class="metric"><b id="metricModels">—</b><span>可用模型</span></div>
+      <div class="metric"><b id="metricEngine">—</b><span>引擎</span></div>
+      <div class="metric"><b id="versionLabel">—</b><span>版本</span></div>
     </div>
 
-    <div class="section-head">今日刷题 <span class="section-hint">碎片时间刷几题</span></div>
-    <div id="practiceQueue" class="card-list"></div>
+    <div class="profile-section">设置</div>
+    <div class="profile-list">
+      <button class="profile-item" id="prefsModel">
+        <span class="pi-label">
+          <span class="pi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4"/></svg></span>
+          <span>模型</span>
+        </span>
+        <span class="pi-value"><span class="pi-hint" id="modelCurrent">—</span><span class="pi-chev">›</span></span>
+      </button>
 
-    <div class="section-head">掌握路径 <span class="section-hint">按主题推进</span></div>
-    <div id="masteryTopics" class="card-list"></div>
+      <button class="profile-item" id="prefsAppearance">
+        <span class="pi-label">
+          <span class="pi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></span>
+          <span>外观</span>
+        </span>
+        <span class="pi-value"><span class="pi-hint" id="appearanceHint">靛蓝 · 100%</span><span class="pi-chev">›</span></span>
+      </button>
 
-    <div class="readonly-note">
-      深度研究、深度求解、Co-Writer、命令行与 MCP 工具链属于桌面端能力，手机端不提供入口。
+      <button class="profile-item" id="prefsGeneral">
+        <span class="pi-label">
+          <span class="pi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></svg></span>
+          <span>通用</span>
+        </span>
+        <span class="pi-value"><span class="pi-hint">语言 · 超时</span><span class="pi-chev">›</span></span>
+      </button>
+
+      <button class="profile-item" id="prefsHost">
+        <span class="pi-label">
+          <span class="pi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg></span>
+          <span>主机</span>
+        </span>
+        <span class="pi-value"><span class="pi-hint" id="hostHint">运行时 · 日志</span><span class="pi-chev">›</span></span>
+      </button>
+
+      <button class="profile-item" id="prefsAbout">
+        <span class="pi-label">
+          <span class="pi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></span>
+          <span>帮助与关于</span>
+        </span>
+        <span class="pi-value"><span class="pi-hint">版本 · 许可</span><span class="pi-chev">›</span></span>
+      </button>
     </div>
-  </div>
-</section>
 
-<!-- ═══ 3. 技能 ═══ -->
-<section class="view" id="view-skills">
-  <div class="subbar"><div class="subbar-title">技能</div><button class="icon-btn" id="skillsRefresh">↻</button></div>
-  <div class="scroll-body">
-    <div class="hint-card">选中的技能会随本轮对话一起发送（可多选）。</div>
-    <div id="skillList" class="card-list"></div>
-  </div>
-</section>
-
-<!-- ═══ 4. 专家（persona） ═══ -->
-<section class="view" id="view-experts">
-  <div class="subbar"><div class="subbar-title">专家</div><button class="icon-btn" id="expertsRefresh">↻</button></div>
-  <div class="scroll-body">
-    <div class="hint-card">专家以 persona 形式作用于对话，差异化靠角色而不是另一个对话框。</div>
-    <div id="expertList" class="card-list"></div>
-  </div>
-</section>
-
-<!-- ═══ 5. 拍照 ═══ -->
-<section class="view" id="view-camera">
-  <div class="subbar"><div class="subbar-title">拍照</div></div>
-  <div class="scroll-body camera-body">
-    <div class="camera-preview" id="cameraPreview">
-      <div class="camera-placeholder" id="cameraPlaceholder">📸<small>拍一张照片，让 AI 帮你理解</small></div>
-      <img id="photoPreview" class="hidden" alt="照片预览">
-    </div>
-    <div class="camera-actions">
-      <button class="primary-btn" id="takePhotoBtn">📷 拍照</button>
-      <button class="ghost-btn" id="pickImageBtn">🖼 相册</button>
-    </div>
-    <button class="primary-btn wide hidden" id="sendPhotoBtn">发送到对话</button>
-    <p class="camera-tip">支持拍照解题、识别图形、文档分析等</p>
+    <button class="logout-btn" id="logoutBtn">退出登录</button>
+    <div class="logout-hint">退出后回到登录界面</div>
   </div>
 </section>
+
+<!-- ═══ 底部 Tab ═══ -->
+<nav class="tabbar">
+  <button class="tab active" data-tab="0">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5a7.8 7.8 0 0 1-8.4 7.9 9 9 0 0 1-3.8-.9L4 20l1.4-3.7A7.8 7.8 0 0 1 12 3.6a7.8 7.8 0 0 1 8 7.9z"/><path d="M9 11h6"/></svg>
+    <small>任务</small>
+  </button>
+  <button class="tab" data-tab="1">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/></svg>
+    <small>发现</small>
+  </button>
+  <button class="tab" data-tab="2">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>
+    <small>我的</small>
+  </button>
+</nav>
+
+<!-- ═══ 历史对话抽屉 ═══ -->
+<div class="drawer hidden" id="sessionDrawer">
+  <div class="drawer-head">
+    <div class="drawer-logo"><span class="mark">✦</span><b>ThinkBuddy</b></div>
+    <button class="drawer-close" id="closeDrawer" aria-label="关闭">×</button>
+  </div>
+  <button class="drawer-newchat" id="drawerNewChat">
+    <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+    新对话
+  </button>
+  <div class="drawer-search">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+    <input type="search" id="searchInput" placeholder="搜索历史对话">
+  </div>
+  <div class="drawer-section-title">历史对话</div>
+  <div class="drawer-list" id="sessionList"></div>
+</div>
+
+<!-- ═══ 模型抽屉 ═══ -->
+<div class="drawer hidden" id="modelDrawer">
+  <div class="drawer-head">
+    <div class="drawer-logo"><span class="mark">✦</span><b>模型</b></div>
+    <button class="drawer-close" id="modelDrawerClose" aria-label="关闭">×</button>
+  </div>
+  <div class="model-summary">
+    <div class="model-summary-top">
+      <span class="model-summary-label">当前使用</span>
+      <span class="model-summary-count" id="modelSummaryCount"></span>
+    </div>
+    <div class="model-summary-name" id="modelSummaryName">—</div>
+    <div class="model-summary-sub" id="modelSummarySub"></div>
+  </div>
+  <div class="drawer-search">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+    <input type="search" id="modelSearch" placeholder="搜索模型名称或提供商">
+  </div>
+  <div class="drawer-list" id="modelList"></div>
+</div>
+
+<!-- ═══ 设置面板（外观 / 通用 / 主机 / 帮助与关于） ═══ -->
+<div class="sheet hidden" id="settingsSheet" role="dialog" aria-modal="true">
+  <div class="sheet-head">
+    <button class="sheet-icon" id="sheetBack" aria-label="返回">‹</button>
+    <div class="sheet-title" id="sheetTitle">设置</div>
+    <button class="sheet-icon" id="sheetClose" aria-label="关闭">×</button>
+  </div>
+  <div class="sheet-body" id="sheetBody"></div>
+</div>
 
 <div class="toast hidden" id="toast"></div>
 
