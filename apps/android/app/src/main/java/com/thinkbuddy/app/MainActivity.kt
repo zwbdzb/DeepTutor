@@ -180,15 +180,20 @@ class MainActivity : AppCompatActivity() {
         val dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
         val index = Prefs(this).themeIndex.coerceIn(0, THEME_COLORS.size - 1)
-        val primary = Color.parseColor(THEME_COLORS[index])
+        // 单色设计：浅色模式用灰阶主题色，深色模式反相为浅灰强调色。
+        val primary = if (dark) {
+            Color.parseColor("#E9EEF8")
+        } else {
+            Color.parseColor(THEME_COLORS[index])
+        }
         return Palette(
             primary = primary,
             primaryDark = shade(primary, 0.78f),
-            bg = Color.parseColor(if (dark) "#0B1120" else "#F5F7FB"),
-            surface = Color.parseColor(if (dark) "#151E32" else "#FFFFFF"),
-            text = Color.parseColor(if (dark) "#E9EEF8" else "#0F172A"),
-            textSub = Color.parseColor(if (dark) "#94A3B8" else "#64748B"),
-            divider = Color.parseColor(if (dark) "#25314A" else "#E4E9F2"),
+            bg = Color.parseColor(if (dark) "#111827" else "#FFFFFF"),
+            surface = Color.parseColor(if (dark) "#1F2937" else "#FFFFFF"),
+            text = Color.parseColor(if (dark) "#F3F4F6" else "#111827"),
+            textSub = Color.parseColor(if (dark) "#9CA3AF" else "#6B7280"),
+            divider = Color.parseColor(if (dark) "#374151" else "#E5E7EB"),
         )
     }
 
@@ -479,7 +484,7 @@ class MainActivity : AppCompatActivity() {
                     suppressingIdle = false
                     launchScreen.visibility = View.GONE
                     mainScreen.visibility = View.VISIBLE
-                    statusDot.setTextColor(Color.parseColor("#10B981"))
+                    statusDot.setTextColor(palette.text)
                     val url = mobileUrl()
                     if (loadedUrl != url) {
                         loadedUrl = url
@@ -495,7 +500,7 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
                 Phase.STARTING -> {
-                    statusDot.setTextColor(Color.parseColor("#F59E0B"))
+                    statusDot.setTextColor(palette.textSub)
                     showEngineOverlay(
                         getString(R.string.starting_engine), status.message,
                         showProgress = true,
@@ -503,7 +508,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 Phase.ERROR -> {
                     suppressingIdle = false
-                    statusDot.setTextColor(Color.parseColor("#EF4444"))
+                    statusDot.setTextColor(palette.text)
                     val log = ProotEngine.logSnapshot().takeLast(6).joinToString("\n")
                     showEngineOverlay(
                         getString(R.string.engine_error),
@@ -1126,11 +1131,11 @@ class MainActivity : AppCompatActivity() {
         private const val REQ_CAMERA = 2
         private const val REQ_NOTIFICATION = 3
 
-        // dsh-Go 风格的六套主题色 + 跟随系统深浅。
+        // 单色设计：六套主题色均为黑白灰阶，界面永不出现彩色强调。
         private val THEME_COLORS = arrayOf(
-            "#6366F1", "#0EA5E9", "#10B981", "#F59E0B", "#EC4899", "#8B5CF6",
+            "#111827", "#000000", "#1F2937", "#374151", "#4B5563", "#0F172A",
         )
-        private val THEME_NAMES = arrayOf("靛蓝", "天青", "翠绿", "琥珀", "粉樱", "紫罗兰")
+        private val THEME_NAMES = arrayOf("墨黑", "纯黑", "玄灰", "深灰", "岩灰", "石板")
 
         // 只保留用户指定的手机端功能面：对话 / 练习 / 技能 / 专家 / 拍照。
         // 伙伴、子智能体、deep_research、deep_solve、co_writer、MCP、SSH 均不出现。

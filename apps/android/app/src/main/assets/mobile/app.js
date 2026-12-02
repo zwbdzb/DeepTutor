@@ -42,6 +42,9 @@
   var sessionId = null;
   var turnId = null;
   var lastSeq = 0;
+  // 停止生成：abortedTurnId 屏蔽迟到帧；cancelPending 处理「还没拿到 turnId」。
+  var abortedTurnId = null;
+  var cancelPending = false;
   var ws = null;
   var streaming = false;
   var assistantNode = null;
@@ -50,8 +53,11 @@
   var selectedPersona = null;
   var loaded = { practice: false, skills: false, experts: false, sessions: false };
 
-  // 当前轮的「深度思考」文字流状态
+  // 当前轮的「深度思考」文字流状态。
+  // processParagraphs 保存聚合后的段落原文：thinking 的逐 token delta 会追加到
+  // 当前段落，只有显式换行、工具/阶段事件才另起一段，避免一个单词占一行。
   var processNode = null;
+  var processParagraphs = [];
   var processSteps = 0;
   var processHasError = false;
   var turnStartedAt = 0;
@@ -66,16 +72,19 @@
   var engineReady = null;   // null=未检测，true/false=后端是否在线
   var uiCache = null;       // /api/settings 的 ui 段缓存
   var modelOptions = [];    // /api/settings/llm-options 结果
-  var modelActive = '';     // 当前激活模型 id
+  var modelActive = '';     // 账号默认模型 id（后端 active.model_id）
+  var modelActiveProfile = '';  // 账号默认 profile（后端 active.profile_id）
+  var selectedLLM = null;   // 用户手动选择 {profile_id, model_id, model_name}；null=跟随默认
 
-  // 与原生 MainActivity.THEME_COLORS / THEME_NAMES 一一对应
+  // 单色设计：主题色板只提供黑白灰阶，界面永不出现彩色强调。
+  // 与原生 MainActivity.THEME_COLORS / THEME_NAMES 一一对应。
   var THEME_PRESETS = [
-    { name: '靛蓝', color: '#6366F1' },
-    { name: '天青', color: '#0EA5E9' },
-    { name: '翠绿', color: '#10B981' },
-    { name: '琥珀', color: '#F59E0B' },
-    { name: '粉樱', color: '#EC4899' },
-    { name: '紫罗兰', color: '#8B5CF6' }
+    { name: '墨黑', color: '#111827' },
+    { name: '纯黑', color: '#000000' },
+    { name: '玄灰', color: '#1F2937' },
+    { name: '深灰', color: '#374151' },
+    { name: '岩灰', color: '#4B5563' },
+    { name: '石板', color: '#0F172A' }
   ];
 
   // ── 小工具 ──────────────────────────────────────────────────────
@@ -148,7 +157,8 @@
     return null;
   }
 
-  // 原生 theme() 注入 6 个基准色；这里补齐衍生层并自动判断深浅主题。
+  // 单色设计：原生 theme() 只提供背景/前景这类中性基准色。
+  // primary 一律忽略，避免旧版彩色主题把靛蓝重新写回 --accent。
   function applyTheme() {
     var t = null;
     if (hasBridge() && window.ThinkBuddy.theme) {
@@ -156,25 +166,19 @@
     }
     var root = document.documentElement.style;
     var map = {
-      primary: 'primary', bg: 'bg', surface: 'surface',
+      bg: 'bg', surface: 'surface',
       text: 'text', textSub: 'sub', divider: 'divider'
     };
     if (t) {
       Object.keys(map).forEach(function (key) {
         if (t[key]) root.setProperty('--' + map[key], t[key]);
       });
-      // 六套主题色：软底 / 描边随 primary 联动，避免自定义配色时脱节。
-      var c = hexToRgb(t.primary);
-      if (c) {
-        root.setProperty('--accent-soft', 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',.14)');
-        root.setProperty('--accent-line', 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',.38)');
-      }
     }
-    // 无 Bridge（浏览器预览）时以白色为默认；真机由 theme() 的 bg 决定，
+    // 无 Bridge（浏览器预览）时以纯白为默认；真机由 theme() 的 bg 决定，
     // 因此只有手机系统处于深色模式才会落到 dark。
-    var bg = (t && t.bg) || '#F5F7FB';
+    var bg = (t && t.bg) || '#FFFFFF';
     var rgb = hexToRgb(bg);
-    var lum = rgb ? (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) : 246;
+    var lum = rgb ? (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) : 255;
     document.documentElement.setAttribute('data-theme', lum > 140 ? 'light' : 'dark');
   }
 
@@ -322,6 +326,18 @@
     var incomingSession = ev.session_id || frame.session_id || meta.session_id;
     if (incomingSession && sessionId && String(incomingSession) !== String(sessionId)) return;
     var incomingTurn = ev.turn_id || frame.turn_id || meta.turn_id;
+    // 用户点过「停止」后，后端可能仍推来该 turn 的迟到帧：忽略它们，
+    // 否则会重新建一条 assistant 消息、把复制/发送状态又搅乱。
+    if (abortedTurnId && incomingTurn && String(incomingTurn) === String(abortedTurnId)
+        && type !== 'done') return;
+    // 停止时后端还没回过任何帧（turnId 为空）：记住「待取消」，
+    // 等第一个带 turn_id 的帧到达时补发 cancel，真正停掉后端生成。
+    if (cancelPending && incomingTurn) {
+      cancelPending = false;
+      abortedTurnId = incomingTurn;
+      wsSend({ type: 'cancel_turn', protocol_version: '2.0', turn_id: incomingTurn, command_id: uid() });
+      return;
+    }
     if (incomingTurn) turnId = incomingTurn;
     if (seq > 0) {
       if (seq <= lastSeq && type !== 'done') return;   // 幂等：不重复应用旧事件
@@ -362,14 +378,18 @@
         appendToolCard('引用', safeText(content) || '已检索到参考资料');
         break;
       case 'result':
-        // content 帧是流式的，result 帧带完整正文：只在正文还空时补写，
-        // 否则会出现「同一段回答贴两遍」——这是旧版对话框乱掉的根因之一。
+        // content 帧是流式的，result 帧带完整正文：只在还没收到任何流式
+        // 正文时补写，否则会出现「同一段回答贴两遍」。
         if (assistantNode) {
-          var inner = assistantNode.querySelector('.msg-inner');
-          if (content && inner && !inner.textContent.trim()) {
-            appendAssistant(safeText(content), 'content');
+          if (content && !answerRaw.trim()) {
+            answerRaw = safeText(content);
+            scheduleAnswerRender();
           }
-          renderRich(inner, safeText(content), meta);
+          var fileHost = assistantNode.querySelector('.msg-files');
+          if (fileHost) {
+            renderArtifacts(fileHost, meta, safeText(content) || answerRaw);
+            renderRich(fileHost, safeText(content), meta);
+          }
         }
         break;
       case 'wait_for_input':
@@ -419,7 +439,7 @@
     head.type = 'button';
     head.setAttribute('aria-expanded', 'true');
     var icon = el('span', 'think-icon spin', '◌');
-    var label = el('span', 'think-label', '思考中…');
+    var label = el('span', 'think-label', '深度思考中…');
     var caret = el('span', 'think-caret', '⌄');
     head.appendChild(icon);
     head.appendChild(label);
@@ -450,9 +470,11 @@
     var body = el('div', 'msg-body');
     var proc = makeProcess();
     var inner = el('div', 'msg-inner');
+    var files = el('div', 'msg-files');      // 生成文件卡片（可点击下载/打开）
     var foot = el('div', 'msg-foot hidden');
     body.appendChild(proc);
     body.appendChild(inner);
+    body.appendChild(files);
     body.appendChild(foot);
     node.appendChild(meta);
     node.appendChild(body);
@@ -460,8 +482,10 @@
 
     assistantNode = node;
     processNode = proc;
+    processParagraphs = [];
     processSteps = 0;
     processHasError = false;
+    answerRaw = '';                 // 新一轮：清空上一轮累积的 Markdown 原文
     turnStartedAt = Date.now();
     return node;
   }
@@ -478,19 +502,68 @@
     } else {
       icon.textContent = '◌';
       icon.classList.add('spin');
-      label.textContent = '思考中…';
+      label.textContent = '深度思考中…';
     }
   }
 
-  // 思考 / 观察 / 工具 / 阶段帧全部汇入同一段连续文字，保持参考图里
-  // 「低对比度、无边框、无卡片」的观感，而不是逐条罗列工具行。
-  function appendThought(text, isError) {
+  // 思考 / 观察 / 工具 / 阶段帧统一汇入「深度思考」卡片。
+  // 后端 thinking 是逐 token delta：连续片段追加到同一段落，只有显式换行、
+  // 观察帧或工具/阶段事件才另起一段，避免一个单词/一个 token 独占一行。
+  function normalizeThoughtParagraph(value) {
+    return String(value === null || value === undefined ? '' : value)
+      .replace(/\r/g, '')
+      .replace(/[ \t]+/g, ' ')
+      .replace(/\s+([,，。！？；：、)】」])/g, '$1')
+      .replace(/([「（(])\s+/g, '$1')
+      .trim();
+  }
+
+  function pushThoughtText(value, startNewParagraph) {
+    var raw = String(value === null || value === undefined ? '' : value)
+      .replace(/\r\n?/g, '\n');
+    if (!raw) return;
+
+    // 部分后端会重复发送「截至当前的累计全文」而不是增量片段；检测到前缀
+    // 相同的更长快照时直接替换，避免同一段思考被拼接两遍。
+    var joined = processParagraphs.join('\n');
+    var oldText = normalizeThoughtParagraph(joined.replace(/\n/g, ' '));
+    var newText = normalizeThoughtParagraph(raw);
+    if (oldText && newText === oldText) return;
+    if (oldText && newText.length > oldText.length && newText.indexOf(oldText) === 0) {
+      processParagraphs = [raw];
+      return;
+    }
+
+    var parts = raw.split(/\n+/);
+    for (var i = 0; i < parts.length; i++) {
+      if (i > 0 || startNewParagraph || !processParagraphs.length) {
+        processParagraphs.push(parts[i]);
+      } else {
+        processParagraphs[processParagraphs.length - 1] += parts[i];
+      }
+    }
+  }
+
+  function renderThoughtStream(stream) {
+    if (!stream) return;
+    stream.innerHTML = '';
+    for (var i = 0; i < processParagraphs.length; i++) {
+      var text = normalizeThoughtParagraph(processParagraphs[i]);
+      if (!text) continue;
+      var paragraph = el('p', 'think-paragraph');
+      paragraph.textContent = text;
+      stream.appendChild(paragraph);
+    }
+  }
+
+  function appendThought(text, isError, startNewParagraph) {
     ensureAssistant();
     // 迟到的帧可能落在 finishTurn 之后：此时 assistantNode 仍在，但
     // processNode 已被置空，需要补挂一个思考块，避免 querySelector 抛错。
     if (!processNode || !processNode.isConnected) {
       var oldBody = assistantNode && assistantNode.querySelector('.msg-body');
       processNode = makeProcess();
+      processParagraphs = [];
       processSteps = 0;
       if (oldBody) {
         var oldInner = oldBody.querySelector('.msg-inner');
@@ -498,28 +571,319 @@
         else oldBody.appendChild(processNode);
       }
     }
-    var value = String(text || '').trim();
+    var value = String(text === null || text === undefined ? '' : text);
     if (!value) return;
-    var stream = processNode.querySelector('.think-stream');
-    if (stream.textContent) stream.appendChild(document.createTextNode('\n'));
-    stream.appendChild(document.createTextNode(value));
-    processSteps++;
+    pushThoughtText(value, !!startNewParagraph);
+    // 工具/阶段/观察事件自成一段；后面紧跟的 thinking delta 从新段落开始，
+    // 否则会粘成「阶段 · 探索The user...」这种没有边界的文字。
+    if (startNewParagraph) processParagraphs.push('');
+    renderThoughtStream(processNode.querySelector('.think-stream'));
+    if (value.trim()) processSteps++;
     if (isError) processHasError = true;
     updateProcessHead(false);
     scrollBottom();
   }
 
+  // ── 轻量 Markdown 渲染（无外部依赖 / 先转义再解析 / 流式安全）──────────
+  // 旧版把 content 直接 createTextNode 塞进 DOM，模型输出的 **加粗**、
+  // | 表格 | 会原样显示成星号和竖线。这里按块解析成真实 HTML；所有文本
+  // 先走 esc()，链接只放行 http/https/同源相对路径，避免生成内容注入脚本。
+  function esc(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function safeUrl(u) {
+    var s = String(u || '').trim();
+    if (!s) return '';
+    if (/^(https?:\/\/|\/|\.\/|\.\.\/|#)/i.test(s)) return s;
+    return '';                       // javascript: / data: 一律拒绝
+  }
+  function inlineMd(s) {
+    var codes = [];
+    // 行内代码先保护，避免里面的 * 被当成强调
+    s = String(s).replace(/`([^`\n]+)`/g, function (_, c) {
+      codes.push('<code class="md-code">' + esc(c) + '</code>');
+      return '\u0001' + (codes.length - 1) + '\u0001';
+    });
+    // 流式过程中末尾可能出现半个 ** / `：剥掉，避免露出裸星号
+    if ((s.match(/\*\*/g) || []).length % 2) s = s.replace(/\*\*[^*]*$/, function (m) { return m.slice(2); });
+    if (s.charAt(s.length - 1) === '`') s = s.slice(0, -1);
+    s = esc(s);
+    s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, function (_, alt, u) {
+      var url = safeUrl(u); return url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + (alt || '图片') + '</a>' : (alt || '');
+    });
+    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, function (_, t, u) {
+      var url = safeUrl(u); return url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + t + '</a>' : t;
+    });
+    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+    s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+    s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+    s = s.replace(/\u0001(\d+)\u0001/g, function (_, i) { return codes[Number(i)] || ''; });
+    return s;
+  }
+  function splitRow(line) {
+    var s = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+    return s.split('|').map(function (c) { return c.trim(); });
+  }
+  function isTableSep(line) {
+    return /^\s*\|?[\s:|-]+\|[\s:|-]*$/.test(line) && /-/.test(line) && /\|/.test(line);
+  }
+  function renderMarkdown(src) {
+    var lines = String(src || '').replace(/\r\n?/g, '\n').split('\n');
+    var out = [], i = 0;
+    while (i < lines.length) {
+      var line = lines[i];
+      // 围栏代码块
+      if (/^\s*```/.test(line)) {
+        var lang = line.replace(/^\s*```/, '').trim();
+        var buf = []; i++;
+        while (i < lines.length && !/^\s*```/.test(lines[i])) { buf.push(lines[i]); i++; }
+        if (i < lines.length) i++;
+        out.push('<pre class="md-pre"' + (lang ? ' data-lang="' + esc(lang) + '"' : '') + '><code>' + esc(buf.join('\n')) + '</code></pre>');
+        continue;
+      }
+      // 表格：表头 + 分隔行（流式时分隔行还没到，先降级为无竖线文本）
+      if (/^\s*\|/.test(line)) {
+        if (i + 1 < lines.length && isTableSep(lines[i + 1])) {
+          var head = splitRow(line), aligns = splitRow(lines[i + 1]);
+          var rows = []; i += 2;
+          while (i < lines.length && /^\s*\|/.test(lines[i]) && !isTableSep(lines[i])) { rows.push(splitRow(lines[i])); i++; }
+          var th = head.map(function (c, n) {
+            var a = /^:-+:$/.test(aligns[n] || '') ? 'center' : (/-+:$/.test(aligns[n] || '') ? 'right' : 'left');
+            return '<th style="text-align:' + a + '">' + inlineMd(c) + '</th>';
+          }).join('');
+          var tb = rows.map(function (r) {
+            return '<tr>' + head.map(function (_, n) {
+              var a = /^:-+:$/.test(aligns[n] || '') ? 'center' : (/-+:$/.test(aligns[n] || '') ? 'right' : 'left');
+              return '<td style="text-align:' + a + '">' + inlineMd(r[n] || '') + '</td>';
+            }).join('') + '</tr>';
+          }).join('');
+          out.push('<div class="md-table-wrap"><table class="md-table"><thead><tr>' + th + '</tr></thead><tbody>' + tb + '</tbody></table></div>');
+        } else {
+          // 未成表的表头行：用间隔符代替竖线，别把 | 露给用户
+          out.push('<p>' + inlineMd(splitRow(line).join(' · ')) + '</p>'); i++;
+        }
+        continue;
+      }
+      // 标题
+      var h = line.match(/^\s*(#{1,6})\s+(.*)$/);
+      if (h) { out.push('<h' + Math.min(h[1].length + 2, 6) + ' class="md-h">' + inlineMd(h[2]) + '</h' + Math.min(h[1].length + 2, 6) + '>'); i++; continue; }
+      // 分割线
+      if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line)) { out.push('<hr class="md-hr">'); i++; continue; }
+      // 引用
+      if (/^\s*>\s?/.test(line)) {
+        var q = []; while (i < lines.length && /^\s*>\s?/.test(lines[i])) { q.push(lines[i].replace(/^\s*>\s?/, '')); i++; }
+        out.push('<blockquote class="md-quote">' + inlineMd(q.join('<br>')) + '</blockquote>'); continue;
+      }
+      // 列表（无序 / 有序）
+      if (/^\s*(?:[-*+]\s+|\d+[.)]\s+)/.test(line)) {
+        var ordered = /^\s*\d+[.)]\s+/.test(line);
+        var items = [];
+        while (i < lines.length && /^\s*(?:[-*+]\s+|\d+[.)]\s+)/.test(lines[i])) {
+          items.push('<li>' + inlineMd(lines[i].replace(/^\s*(?:[-*+]\s+|\d+[.)]\s+)/, '')) + '</li>'); i++;
+        }
+        out.push('<' + (ordered ? 'ol' : 'ul') + ' class="md-list">' + items.join('') + '</' + (ordered ? 'ol' : 'ul') + '>');
+        continue;
+      }
+      if (!line.trim()) { i++; continue; }
+      // 普通段落：连续非空行合并，行间用 <br>
+      var para = [];
+      while (i < lines.length && lines[i].trim() &&
+             !/^\s*(?:```|#{1,6}\s|\||>|[-*+]\s|\d+[.)]\s|---+\s*$)/.test(lines[i])) {
+        para.push(lines[i]); i++;
+      }
+      if (para.length) out.push('<p>' + para.map(inlineMd).join('<br>') + '</p>');
+      else i++;   // 兜底，避免死循环
+    }
+    return out.join('');
+  }
+
+  // 当前轮回答的原始 Markdown（流式 delta 累积），每次重渲染整段。
+  var answerRaw = '';
+  var renderPending = false;
+  function scheduleAnswerRender() {
+    if (renderPending) return;
+    renderPending = true;
+    (window.requestAnimationFrame || function (f) { setTimeout(f, 16); })(function () {
+      renderPending = false;
+      if (!assistantNode || !assistantNode.isConnected) return;
+      var inner = assistantNode.querySelector('.msg-inner');
+      if (inner) inner.innerHTML = renderMarkdown(stripArtifactPaths(answerRaw));
+      var files = assistantNode.querySelector('.msg-files');
+      if (files) renderArtifacts(files, null, answerRaw);
+      scrollBottom();
+    });
+  }
+
   function appendAssistant(text, mode) {
     if (!text) return;
     ensureAssistant();
-    if (mode === 'thinking' || mode === 'observation') { appendThought(text); return; }
-    var inner = assistantNode.querySelector('.msg-inner');
-    inner.appendChild(document.createTextNode(text));
+    if (mode === 'thinking') { appendThought(text); return; }
+    if (mode === 'observation') { appendThought(text, false, true); return; }
+    answerRaw += text;                       // 累积原文，不再直接塞纯文本节点
+    scheduleAnswerRender();
     scrollBottom();
   }
 
+  // ── 生成文件：正文路径 / result 元数据 → 可点击卡片 → 原生保存并打开 ──
+  // 模型常把「(outputs/chat/.../春天.docx)」写进回答，旧版只是一行纯文本，
+  // 手机上既点不开也找不到。这里统一收成卡片，走同源 /files/outputs/ 下载，
+  // 真机交给 Bridge.saveFile 落盘 + ACTION_VIEW 打开，预览环境降级为下载。
+  var FILE_EXT = 'docx|doc|pdf|pptx|ppt|xlsx|xls|csv|md|txt|json|html|htm|png|jpe?g|svg|mp4|webm|mp3|wav|zip|py|js|ts';
+  var FILE_PATH_RE = new RegExp('(?:outputs|files/outputs)/[^\\s()\\[\\]（）「」`，,;；"\']+\\.(?:' + FILE_EXT + ')\\b', 'gi');
+
+  function encodePath(p) {
+    return String(p).split('/').map(function (seg) { return encodeURIComponent(seg); }).join('/');
+  }
+  function fileNameOf(p) {
+    var parts = String(p).split('/');
+    try { return decodeURIComponent(parts[parts.length - 1] || ''); }
+    catch (_) { return parts[parts.length - 1] || '文件'; }
+  }
+  function mimeOf(name) {
+    var e = String(name).toLowerCase().split('.').pop();
+    var map = {
+      docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      doc: 'application/msword', pdf: 'application/pdf',
+      pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      csv: 'text/csv', md: 'text/markdown', txt: 'text/plain', json: 'application/json',
+      html: 'text/html', htm: 'text/html', png: 'image/png', jpg: 'image/jpeg',
+      jpeg: 'image/jpeg', svg: 'image/svg+xml', mp4: 'video/mp4', webm: 'video/webm',
+      mp3: 'audio/mpeg', wav: 'audio/wav', zip: 'application/zip'
+    };
+    return map[e] || 'application/octet-stream';
+  }
+  // 后端 read_output 以 user_data_dir 为根，路径形如 outputs/chat/...；
+  // 不同版本可能给全 URL、带 /files/outputs/ 前缀或纯相对路径，全部生成候选。
+  function outputUrlCandidates(raw) {
+    var p = String(raw || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!p) return [];
+    if (/^https?:\/\//i.test(p)) return [p];
+    if (p.indexOf('/files/outputs/') === 0) return ['/' + encodePath(p.replace(/^\//, ''))];
+    if (p.indexOf('files/outputs/') === 0) p = p.replace(/^files\/outputs\//, 'outputs/');
+    var cands = [];
+    if (p.indexOf('outputs/') === 0) {
+      cands.push('/files/outputs/' + encodePath(p));                        // 常见：相对 data root
+      cands.push('/files/outputs/' + encodePath(p.replace(/^outputs\//, ''))); // 前缀已含 outputs
+    } else {
+      cands.push('/files/outputs/' + encodePath(p));
+      cands.push('/files/outputs/outputs/' + encodePath(p));
+    }
+    return cands.filter(function (v, i, a) { return a.indexOf(v) === i; });
+  }
+  function blobToBase64(blob) {
+    return new Promise(function (resolve, reject) {
+      var r = new FileReader();
+      r.onload = function () { resolve(String(r.result).split(',')[1] || ''); };
+      r.onerror = reject;
+      r.readAsDataURL(blob);
+    });
+  }
+  async function openArtifact(btn, name, urls) {
+    if (btn.dataset.busy === '1') return;
+    btn.dataset.busy = '1';
+    var old = btn.querySelector('.file-card-state');
+    if (old) old.textContent = '正在打开…';
+    for (var i = 0; i < urls.length; i++) {
+      try {
+        var res = await fetch(urls[i]);
+        if (!res.ok) continue;
+        var blob = await res.blob();
+        if (blob.size > 12 * 1024 * 1024) { toast('文件较大，请用电脑端打开'); break; }
+        var b64 = await blobToBase64(blob);
+        if (hasBridge() && window.ThinkBuddy.saveFile) {
+          window.ThinkBuddy.saveFile(b64, name, mimeOf(name));
+          if (old) old.textContent = '已保存到手机';
+          toast('已保存，正在打开 ' + name);
+        } else {
+          var a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = name;
+          document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+          if (old) old.textContent = '已下载';
+          toast('已下载 ' + name);
+        }
+        btn.dataset.busy = '0';
+        return;
+      } catch (_) { /* 试下一个候选 URL */ }
+    }
+    btn.dataset.busy = '0';
+    if (old) old.textContent = '暂不可用';
+    toast('文件暂时打不开：引擎未连接或文件已清理');
+  }
+
+  // 从 result 元数据 + 正文抽取文件，渲染成卡片；返回应从正文里去掉的路径串。
+  function collectArtifacts(meta, text) {
+    var found = [], seen = {};
+    function add(raw, label) {
+      var p = String(raw || '').trim();
+      if (!p) return;
+      var name = String(label || fileNameOf(p) || '').trim() || fileNameOf(p);
+      var key = name + '|' + p;
+      if (seen[key]) return;
+      seen[key] = 1;
+      found.push({ name: name, urls: outputUrlCandidates(p) });
+    }
+    var groups = [
+      arr(meta && meta.artifacts),
+      arr(meta && meta.workspace_items),
+      arr(meta && meta.files),
+      arr(meta && meta.tool_metadata && meta.tool_metadata.artifacts),
+      arr(meta && meta.tool_metadata && meta.tool_metadata.workspace_items),
+      arr(meta && meta.result && meta.result.artifacts)
+    ];
+    groups.forEach(function (list) {
+      list.forEach(function (it) {
+        if (!it || typeof it !== 'object') return;
+        add(pick(it, 'url', 'relative_path', 'path', 'file_path'), pick(it, 'filename', 'title', 'name'));
+      });
+    });
+    var paths = String(text || '').match(FILE_PATH_RE) || [];
+    paths.forEach(function (p) { add(p); });
+    return found;
+  }
+  function renderArtifacts(host, meta, text) {
+    if (!host) return [];
+    var items = collectArtifacts(meta, text);
+    if (!items.length) {
+      Array.prototype.forEach.call(host.querySelectorAll('.file-card'), function (n) { n.remove(); });
+      host.dataset.sig = '';
+      return [];
+    }
+    // 幂等：同一批文件不重复插卡片
+    var sig = JSON.stringify(items.map(function (x) { return x.name; }));
+    if (host.dataset.sig === sig) return items;
+    host.dataset.sig = sig;
+    // 只清自己的卡片，别把 renderRich 追加的 SVG / video 一起抹掉
+    Array.prototype.forEach.call(host.querySelectorAll('.file-card'), function (n) { n.remove(); });
+    items.forEach(function (it) {
+      var btn = el('button', 'file-card');
+      btn.type = 'button';
+      var ext = (String(it.name).split('.').pop() || 'file').toUpperCase();
+      btn.appendChild(el('span', 'file-card-ext', ext));
+      var info = el('span', 'file-card-info');
+      info.appendChild(el('span', 'file-card-name', it.name));
+      info.appendChild(el('span', 'file-card-state', '点击打开 / 保存'));
+      btn.appendChild(info);
+      btn.onclick = function () { openArtifact(btn, it.name, it.urls); };
+      host.appendChild(btn);
+    });
+    return items;
+  }
+  // 正文里那串 outputs/chat/... 长路径由卡片承载，不再显示成难读的纯文本。
+  function stripArtifactPaths(text) {
+    var paren = new RegExp('[（(]\\s*(?:outputs|files/outputs)/[^\\s)]+\\.(?:' + FILE_EXT + ')\\s*[)）]', 'gi');
+    var bareLine = new RegExp('^\\s*(?:outputs|files/outputs)/[^\\n]+\\.(?:' + FILE_EXT + ')\\s*$', 'gim');
+    return String(text || '').replace(paren, '').replace(bareLine, '');
+  }
+
   function appendToolCard(label, text, kind) {
-    appendThought(text || label, kind === 'error');
+    var value = safeText(text || '');
+    var line = label ? label + ' · ' + (value || '已更新') : (value || '过程更新');
+    appendThought(line, kind === 'error', true);
   }
 
   function scrollBottom() {
@@ -546,12 +910,17 @@
     ta.remove();
   }
 
-  // 回答结束后的操作条：轻量胶囊按钮 + 按压反馈，跟在每条回复末尾。
-  function footAction(icon, label, onClick) {
+  // 回答下方的操作条：参考 WorkBuddy 手机端，只用线性图标，
+  // 无文字标签 / 无边框 / 无背景，左对齐紧贴回答正文。
+  var COPY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6.5A2.5 2.5 0 0 0 13.5 4H6.5A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8"/></svg>';
+  var REGEN_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg>';
+
+  function footAction(svg, label, onClick) {
     var btn = el('button', 'msg-action');
     btn.type = 'button';
-    btn.appendChild(el('span', 'msg-action-icon', icon));
-    btn.appendChild(el('span', '', label));
+    btn.innerHTML = svg;                 // 纯图标，不渲染任何文字
+    btn.setAttribute('aria-label', label);
+    btn.title = label;                  // 长按/悬停仍可知道功能
     btn.onclick = onClick;
     return btn;
   }
@@ -560,15 +929,13 @@
     var foot = node.querySelector('.msg-foot');
     if (!foot) return;
     foot.innerHTML = '';
-    var left = el('span', 'msg-foot-time', processSteps
-      ? (processSteps + ' 步 · ' + secs + ' 秒')
-      : (secs + ' 秒'));
+    // 时间/步数已由折叠后的思考块标题呈现，此处按参考图只留图标，
+    // 不再显示「12 秒」文字，也不加分隔线或右侧布局。
     var actions = el('div', 'msg-foot-actions');
-    actions.appendChild(footAction('⧉', '复制', function () {
+    actions.appendChild(footAction(COPY_ICON, '复制', function () {
       copyText(node.querySelector('.msg-inner').textContent);
     }));
-    actions.appendChild(footAction('↻', '重新生成', function () { regenerate(); }));
-    foot.appendChild(left);
+    actions.appendChild(footAction(REGEN_ICON, '重新生成', function () { regenerate(); }));
     foot.appendChild(actions);
     foot.classList.remove('hidden');
   }
@@ -841,6 +1208,13 @@
     streaming = false;
     clearPendingAsk();                 // 轮次结束，待答卡片与计时一并失效
     var secs = Math.max(1, Math.round((Date.now() - (turnStartedAt || Date.now())) / 1000));
+    // 最终重渲染一次：保证最后一个 rAF 未执行时也能去掉残留的半截 ** / |。
+    if (assistantNode && assistantNode.isConnected) {
+      var lastInner = assistantNode.querySelector('.msg-inner');
+      if (lastInner) lastInner.innerHTML = renderMarkdown(stripArtifactPaths(answerRaw));
+      var lastFiles = assistantNode.querySelector('.msg-files');
+      if (lastFiles) renderArtifacts(lastFiles, null, answerRaw);
+    }
     if (processNode && processNode.isConnected) {
       updateProcessHead(true);
       if (processSteps === 0) processNode.classList.add('hidden');   // 纯聊天回复不显示思考块
@@ -850,9 +1224,10 @@
     if (assistantNode) buildFoot(assistantNode, secs);
     assistantNode = null;
     processNode = null;
+    processParagraphs = [];
+    answerRaw = '';
     clearTimeout(sendMessage._watchdog);
     setSendingState(false);
-    $('stopBtn').classList.add('hidden');
     if (!loaded.sessions) { loaded.sessions = true; loadSessions(); }
   }
 
@@ -863,7 +1238,7 @@
     btn.disabled = false;
     btn.classList.toggle('is-stop', !!busy);
     btn.innerHTML = busy ? STOP_ICON : SEND_ICON;
-    btn.setAttribute('aria-label', busy ? '停止生成' : '发送');
+    btn.setAttribute('aria-label', busy ? '停止' : '发送');
     btn.onclick = busy ? stopTurn : sendMessage;
     var input = $('input');
     if (input) input.placeholder = pendingAsk ? '输入回答…'
@@ -896,7 +1271,12 @@
       meta.appendChild(el('span', 'avatar', '✦'));
       meta.appendChild(el('span', '', 'ThinkBuddy'));
       var body = el('div', 'msg-body');
-      body.appendChild(el('div', 'msg-inner', text || ''));
+      var inner = el('div', 'msg-inner');
+      inner.innerHTML = renderMarkdown(stripArtifactPaths(text || ''));   // 历史消息同样吃 Markdown
+      body.appendChild(inner);
+      var files = el('div', 'msg-files');
+      body.appendChild(files);
+      renderArtifacts(files, null, text || '');
       node.appendChild(meta);
       node.appendChild(body);
     }
@@ -947,7 +1327,7 @@
       return;
     }
 
-    if (streaming) { toast('正在生成中，可先点■停止'); return; }
+    if (streaming) { toast('正在生成中，可点右侧按钮停止'); return; }
 
     var imageUrl = pendingPhoto;
     appendMessage('user', text || '（图片）', imageUrl);
@@ -966,6 +1346,10 @@
       client_submission_id: uid(),
       config: {}
     };
+    // 手动选择的模型作为每轮覆盖提交，后端 TurnRequest.llm_selection 会据此
+    // 解析 profile/model；不传时后端沿用账号默认，行为与旧版一致。
+    var llmSel = currentLLMSelection();
+    if (llmSel) payload.llm_selection = llmSel;
     if (imageUrl) {
       try { payload.attachments = [await toAttachment(imageUrl)]; }
       catch (_) { toast('图片读取失败，已改为仅发送文字'); }
@@ -973,10 +1357,11 @@
 
     lastSeq = 0;
     turnId = null;
+    abortedTurnId = null;        // 新一轮：解除上一轮的停止屏蔽
+    cancelPending = false;
     streaming = true;
     ensureAssistant();          // 立刻显示「正在思考…」过程条
     setSendingState(true);
-    $('stopBtn').classList.remove('hidden');
     if (!wsSend(payload)) {
       // 连接没就绪：给一条常驻的系统提示，用户才知道是「没连上引擎」，
       // 而不是「发了消息但 AI 不理我」。
@@ -996,16 +1381,32 @@
   }
 
   function stopTurn() {
-    if (!turnId) { toast('本轮尚未就绪'); return; }
-    wsSend({ type: 'cancel_turn', protocol_version: '2.0', turn_id: turnId, command_id: uid() });
+    // 乐观结束：无论后端是否已回 turn_id，都立刻恢复发送按钮并收尾，
+    // 避免「点了没反应 / 方块一直卡住」。turn_id 到了会补发 cancel。
+    if (turnId) {
+      abortedTurnId = turnId;
+      wsSend({ type: 'cancel_turn', protocol_version: '2.0', turn_id: turnId, command_id: uid() });
+    } else {
+      cancelPending = true;
+    }
+    finishTurn();
+    toast('已停止生成');
   }
 
   function regenerate() {
     if (!sessionId) { toast('还没有会话'); return; }
+    abortedTurnId = null;
+    cancelPending = false;
     streaming = true;
     ensureAssistant();
     setSendingState(true);
-    wsSend({ type: 'regenerate', protocol_version: '2.0', session_id: sessionId, overrides: {} });
+    // request_preparer.regenerate_last_turn 支持 overrides.llm_selection，
+    // 让「重新生成」也用当前选中的模型，而不是退回账号默认。
+    var regenSel = currentLLMSelection();
+    wsSend({
+      type: 'regenerate', protocol_version: '2.0', session_id: sessionId,
+      overrides: regenSel ? { llm_selection: regenSel } : {}
+    });
   }
 
   // ── 会话列表（分组卡片 + 相对时间 + 当前会话高亮）──────────────
@@ -1113,15 +1514,17 @@
     streaming = false;
     assistantNode = null;
     processNode = null;
+    processParagraphs = [];
     processSteps = 0;
     processHasError = false;
+    answerRaw = '';
+    abortedTurnId = null;
+    cancelPending = false;
     turnId = null;
     lastSeq = 0;
     clearTimeout(sendMessage._watchdog);
     clearPendingAsk();
     setSendingState(false);
-    var stop = $('stopBtn');
-    if (stop) stop.classList.add('hidden');
   }
 
   async function openSession(id) {
@@ -1390,10 +1793,44 @@
 
   // ── 模型列表（Tokengine 全部可用模型） ─────────────────────────
   // 来源：后端 /api/settings/llm-options（免鉴权时本地 admin，返回全量聊天模型）。
-  // 返回结构 { active:{profile_id,model_id}, options:[{model_name, provider_label,
-  //   model, is_active_default, model_type, context_window, supports_vision}] }。
-  // 手机端只做展示与筛选：不提供「切换激活模型」按钮 —— 激活项由 Tokengine
-  // 账号同步写入 catalog，前端硬改会和下一次同步打架。
+  // 返回结构 { active:{profile_id,model_id}|null, options:[{profile_id, model_id,
+  //   model_name, provider_label, model, is_active_default, model_type, ...}] }。
+  //
+  // 切换方式：不写 catalog（激活项由 Tokengine 账号同步，硬改会和下次同步打架），
+  // 而是把选择作为 `llm_selection` 随每轮 start_turn / regenerate 提交 —— 与
+  // Web 端一致。后端 TurnRequest.llm_selection 与 request_preparer 的
+  // overrides.llm_selection 都支持这一字段，因此选择会真实作用到当轮生成。
+  var LLM_STORE_KEY = 'tb-llm-selection';
+
+  function llmKey(profileId, modelId) {
+    return String(profileId || '') + '::' + String(modelId || '');
+  }
+  function optionKey(opt) {
+    return llmKey(opt && opt.profile_id, (opt && (opt.model_id || opt.model)) || '');
+  }
+  function loadSavedLLM() {
+    try {
+      var raw = localStorage.getItem(LLM_STORE_KEY);
+      if (!raw) { selectedLLM = null; return; }
+      var v = JSON.parse(raw);
+      selectedLLM = (v && v.profile_id && v.model_id)
+        ? { profile_id: String(v.profile_id), model_id: String(v.model_id),
+            model_name: String(v.model_name || '') }
+        : null;
+    } catch (_) { selectedLLM = null; }
+  }
+  function saveLLMSelection() {
+    try {
+      if (selectedLLM) localStorage.setItem(LLM_STORE_KEY, JSON.stringify(selectedLLM));
+      else localStorage.removeItem(LLM_STORE_KEY);
+    } catch (_) { /* 隐私模式：内存里仍然生效 */ }
+  }
+  // 提交给后端的对象只能含契约字段（LLMSelection extra="forbid"）。
+  function currentLLMSelection() {
+    if (!selectedLLM) return null;
+    return { profile_id: selectedLLM.profile_id, model_id: selectedLLM.model_id };
+  }
+
   function modelTypeMeta(type) {
     // 与后端 model_type 分流一致：0=chat 1=reasoning 2=vision 3=embedding(隐藏)
     switch (Number(type)) {
@@ -1417,8 +1854,47 @@
     box.innerHTML = '<div class="drawer-empty">正在加载模型…</div>';
     var data = await apiGet(['/api/settings/llm-options']);
     modelOptions = arr(data && data.options);
-    modelActive = safeText(data && data.active && data.active.model_id);
+    var act = data && data.active;
+    modelActive = safeText(act && act.model_id);
+    modelActiveProfile = safeText(act && act.profile_id);
+    // 账号侧重新同步了模型种子后，上次手动选择的 id 可能已不存在；
+    // 这时清掉它，避免把无效 id 提交给后端导致整轮被拒。
+    if (selectedLLM && !modelOptions.some(function (o) {
+      return optionKey(o) === llmKey(selectedLLM.profile_id, selectedLLM.model_id);
+    })) {
+      selectedLLM = null;
+      saveLLMSelection();
+    }
     renderModels($('modelSearch') ? $('modelSearch').value : '');
+  }
+
+  // 点卡片切换：只改本机的每轮覆盖，不动账号 catalog 激活项。
+  function chooseModel(opt) {
+    var pid = safeText(opt && opt.profile_id);
+    var mid = safeText(opt && (opt.model_id || opt.model));
+    if (!pid || !mid) { toast('该模型缺少标识，无法切换'); return; }
+    var name = safeText(opt.model_name || opt.model) || '已选模型';
+    if (selectedLLM && llmKey(selectedLLM.profile_id, selectedLLM.model_id) === llmKey(pid, mid)) {
+      toast('当前已在使用「' + name + '」');
+      return;
+    }
+    selectedLLM = { profile_id: pid, model_id: mid, model_name: name };
+    saveLLMSelection();
+    renderModels($('modelSearch') ? $('modelSearch').value : '');
+    toast('已切换到「' + name + '」');
+    // 留出一点时间让「使用中」徽章和顶栏名称可见，再收起抽屉。
+    setTimeout(function () {
+      var d = $('modelDrawer');
+      if (d) d.classList.add('hidden');
+    }, 420);
+  }
+
+  function resetModelChoice() {
+    if (!selectedLLM) return;
+    selectedLLM = null;
+    saveLLMSelection();
+    renderModels($('modelSearch') ? $('modelSearch').value : '');
+    toast('已恢复默认模型');
   }
 
   function renderModels(keyword) {
@@ -1433,11 +1909,21 @@
       return name.indexOf(kw) >= 0 || provider.indexOf(kw) >= 0;
     });
 
-    // 当前模型摘要
-    var active = modelOptions.filter(function (o) {
-      return modelActive && String(o.model_id || o.model || '') === modelActive;
-    })[0] || modelOptions.filter(function (o) { return o.is_active_default === true; })[0] || null;
-    var activeName = active ? (safeText(active.model_name || active.model) || '未命名模型') : '';
+    // 当前生效模型：手动选择优先，否则账号默认 / is_active_default。
+    var active = null;
+    if (selectedLLM) {
+      var chosen = llmKey(selectedLLM.profile_id, selectedLLM.model_id);
+      active = modelOptions.filter(function (o) { return optionKey(o) === chosen; })[0] || null;
+    }
+    if (!active) {
+      var fallback = llmKey(modelActiveProfile, modelActive);
+      active = modelOptions.filter(function (o) { return optionKey(o) === fallback; })[0]
+        || modelOptions.filter(function (o) { return o.is_active_default === true; })[0]
+        || null;
+    }
+    var activeName = active
+      ? (safeText(active.model_name || active.model) || '未命名模型')
+      : (selectedLLM ? safeText(selectedLLM.model_name) : '');
 
     if ($('modelSummaryCount')) {
       $('modelSummaryCount').textContent = modelOptions.length ? modelOptions.length + ' 个可用' : '';
@@ -1448,9 +1934,9 @@
     }
     if ($('modelSummarySub')) {
       $('modelSummarySub').textContent = active
-        ? [safeText(active.provider_label || active.provider), modelTypeLabel(active.model_type)]
-            .filter(Boolean).join(' · ')
-        : (modelOptions.length ? '模型由 Tokengine 账号同步' : '登录 Tokengine 后自动获取');
+        ? [safeText(active.provider_label || active.provider), modelTypeLabel(active.model_type),
+           selectedLLM ? '手动选择' : ''].filter(Boolean).join(' · ')
+        : (modelOptions.length ? '点选模型即可切换' : '登录 Tokengine 后自动获取');
     }
     if ($('modelCurrent')) {
       $('modelCurrent').textContent = activeName
@@ -1466,6 +1952,15 @@
       box.appendChild(el('div', 'drawer-empty',
         '暂无可用模型。\n若已登录仍为空，请到「我的 → 主机」重新登录一次，让引擎重新读取模型种子。'));
       return;
+    }
+    // 手动选择后提供恢复默认入口；放在搜索结果之前，保证无匹配时也能回到默认。
+    if (selectedLLM) {
+      var reset = el('button', 'model-reset');
+      reset.type = 'button';
+      reset.appendChild(el('span', 'model-reset-icon', '↺'));
+      reset.appendChild(el('span', '', '恢复默认（跟随账号同步）'));
+      reset.onclick = resetModelChoice;
+      box.appendChild(reset);
     }
     if (!rows.length) {
       box.appendChild(el('div', 'drawer-empty', '没有匹配「' + keyword + '」的模型'));
@@ -1490,22 +1985,29 @@
     var name = safeText(opt.model_name || opt.model) || '未命名模型';
     var provider = safeText(opt.provider_label || opt.provider);
     var meta = modelTypeMeta(opt.model_type);
-    var isActive = (modelActive && String(opt.model_id || opt.model || '') === modelActive)
-      || opt.is_active_default === true;
+    var key = optionKey(opt);
+    var isActive = selectedLLM
+      ? llmKey(selectedLLM.profile_id, selectedLLM.model_id) === key
+      : (key === llmKey(modelActiveProfile, modelActive) || opt.is_active_default === true);
 
-    var card = el('div', 'model-card' + (isActive ? ' is-active' : ''));
-    var head = el('div', 'model-card-head');
+    // 必须是可点击控件：旧版这里只是 div，用户点模型毫无反应。
+    var card = el('button', 'model-card' + (isActive ? ' is-active' : ''));
+    card.type = 'button';
+    card.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    card.setAttribute('aria-label', (isActive ? '当前使用：' : '切换到：') + name);
+    var head = el('span', 'model-card-head');
     head.appendChild(el('span', 'model-name', name));
     if (isActive) head.appendChild(el('span', 'model-badge', '使用中'));
     card.appendChild(head);
 
-    var metaRow = el('div', 'model-card-meta');
+    var metaRow = el('span', 'model-card-meta');
     if (provider) metaRow.appendChild(el('span', 'model-tag', provider));
     metaRow.appendChild(el('span', 'model-tag ' + meta.cls, meta.label));
     var ctx = formatContext(opt.context_window);
     if (ctx) metaRow.appendChild(el('span', 'model-tag', ctx + ' 上下文'));
     if (opt.supports_vision && meta.key !== 'vision') metaRow.appendChild(el('span', 'model-tag', '视觉'));
     card.appendChild(metaRow);
+    card.onclick = function () { chooseModel(opt); };
     return card;
   }
 
@@ -1958,7 +2460,10 @@
   // ── 绑定 ────────────────────────────────────────────────────────
   function bind() {
     setSendingState(false);
-    $('stopBtn').onclick = stopTurn;
+    // 恢复上次手动选择，并静默同步一次模型列表：这样顶栏/「我的」页
+    // 启动就能显示当前模型，不必先点开抽屉；也能校验选择是否仍有效。
+    loadSavedLLM();
+    loadModels();
     // 历史抽屉的「新对话」只在部分布局出现；缺失时必须跳过，
     // 否则 bind() 会在这里抛错，后面的发送/会话/抽屉绑定全部失效。
     var drawerNew = $('drawerNewChat');
