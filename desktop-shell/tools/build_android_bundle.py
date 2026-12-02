@@ -70,10 +70,12 @@ PROOT_SHA256 = "fa10b1a7818c2f5b1dcb5834450570c368c9ecf66d31521509621b95c4538a45
 # /proc/self/fd 再 exec，Android 上这一步直接失败（exit=255、零输出）。Termux
 # 版用外部 loader 文件 + PROOT_LOADER / PROOT_TMP_DIR，并且是 bionic 动态链接，
 # 只依赖自带的 libtalloc / libandroid-shmem。
-TERMUX_PROOT_VERSION = "5.1.107.102"
+# Termux 的 pool 只保留当前版本：写死版本号（例如旧的 5.1.107.102）会 404。
+# 和 rootfs 一样改为现读目录索引取最新 aarch64 deb，索引不可达时再用钉住的
+# 版本兜底。缓存文件名带版本号，避免仓库升级后误用旧 deb。
+TERMUX_PROOT_INDEX = "https://packages.termux.dev/apt/termux-main/pool/main/p/proot/"
+TERMUX_PROOT_FALLBACK_VERSION = "5.1.107.104"
 TERMUX_PACKAGES = (
-    (f"https://packages.termux.dev/apt/termux-main/pool/main/p/proot/"
-     f"proot_{TERMUX_PROOT_VERSION}_aarch64.deb", "termux-proot.deb", 50_000),
     ("https://packages.termux.dev/apt/termux-main/pool/main/libt/libtalloc/"
      "libtalloc_2.5.0_aarch64.deb", "termux-libtalloc.deb", 20_000),
     ("https://packages.termux.dev/apt/termux-main/pool/main/liba/libandroid-shmem/"
@@ -133,6 +135,23 @@ def _fetch_text(url: str, timeout: int = 60) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": "ThinkBuddy-build"})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return response.read().decode("utf-8", "replace")
+
+
+def _termux_proot_releases(limit: int = 5) -> list[tuple[str, str]]:
+    """Available Termux aarch64 PRoot debs as ``(version, url)``, newest first."""
+    html = _fetch_text(TERMUX_PROOT_INDEX)
+    versions = set(re.findall(r"proot_([0-9][0-9.]*)_aarch64\.deb", html))
+    if not versions:
+        raise OSError("no aarch64 proot deb listed in the Termux pool index")
+    ordered = sorted(
+        versions,
+        key=lambda version: [int(part) for part in version.split(".")],
+        reverse=True,
+    )
+    return [
+        (version, f"{TERMUX_PROOT_INDEX}proot_{version}_aarch64.deb")
+        for version in ordered[:limit]
+    ]
 
 
 def _lxc_rootfs_urls(limit: int = 4) -> list[str]:
@@ -262,6 +281,24 @@ def _deb_members(deb: Path) -> dict[str, bytes]:
 def _add_termux_proot(out: zipfile.ZipFile) -> str:
     """Bundle Termux's bionic PRoot (+ its loader and two shared libs)."""
     downloaded: dict[str, Path] = {}
+    try:
+        releases = _termux_proot_releases()
+    except Exception as exc:  # noqa: BLE001 - fall back to the pinned version
+        log(f"termux proot index unavailable ({exc}); using pinned version")
+        releases = []
+    pinned = TERMUX_PROOT_FALLBACK_VERSION
+    releases.append((pinned, f"{TERMUX_PROOT_INDEX}proot_{pinned}_aarch64.deb"))
+    version: str | None = None
+    for candidate, url in releases:
+        try:
+            downloaded["termux-proot.deb"] = _download(
+                (url,), CACHE / f"termux-proot-{candidate}.deb", 50_000)
+            version = candidate
+            break
+        except SystemExit as exc:  # noqa: BLE001 - try an older published version
+            log(f"termux proot {candidate} unavailable: {exc}")
+    if version is None:
+        raise SystemExit("no usable Termux proot deb could be downloaded")
     for url, filename, min_bytes in TERMUX_PACKAGES:
         downloaded[filename] = _download((url,), CACHE / filename, min_bytes)
     contents = {name: _deb_members(path) for name, path in downloaded.items()}
@@ -276,7 +313,7 @@ def _add_termux_proot(out: zipfile.ZipFile) -> str:
             raise SystemExit(f"{arc} from {deb_name} is not an aarch64 ELF")
         out.writestr(_zip_info(arc, mode), picked)
         log(f"added {arc} ({len(picked) / 1e3:.0f} KB)")
-    return TERMUX_PROOT_VERSION
+    return version
 
 
 def _elf_machine_bytes(data: bytes) -> int:
