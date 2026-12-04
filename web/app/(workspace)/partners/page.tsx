@@ -27,6 +27,9 @@ const HIDDEN_CHANNELS = new Set([
   "msteams",
   "slack",
   "whatsapp",
+  "matrix",
+  "mattermost",
+  "zulip",
 ]);
 
 function channelNames(partner: PartnerInfo): string[] {
