@@ -1,18 +1,16 @@
 {
-  "version": 1,
+  "version": 2,
   "generated": "2026-11-27",
+  "measured_on": "CI run 45971291236 (dev1112_Tracking): staging 67,759 files / 1.265 GB / archive 325 MB / setup 345.5 MB",
   "note": [
-    "裁剪策略，由 tools/prune_staging.py 消费。state 语义：",
-    "  candidate -> 仅参与 dry-run 统计，--apply 会直接拒绝；",
-    "  approved  -> 允许 --apply（仍然逐条过 protected 名单）；",
-    "  rejected  -> 留档，永不参与（写明否决理由，避免后人重复提案）。",
-    "重要：本文件的规则清单必须依据 tools/audit_staging.py 的真实分布数据定稿。",
-    "当前四条 candidate 均为「低风险、路径精确」类型；尚未获批。",
-    "protected 的语义（v2）：按【代码资产类型】+【自有包目录】保护，而不是整目录保护。",
-    "  理由：整目录保护 deeptutor_web 会让 web-sourcemaps 这类只删 *.map 的规则失效；",
-    "  而按扩展名保护（*.py/*.pyc/*.js/*.json/*.html/...）恰好把「误删代码」这类最危险",
-    "  的事故挡在外面，同时允许删除调试产物（*.map）与包管理器 CLI（npm 等无扩展名文件）。",
-    "  依赖级删减（如整包移除某个 SDK）不在本机制内——那属于 build_runtime/pip 层决策。"
+    "裁剪策略，由 tools/prune_staging.py 消费。state 语义：candidate / approved / rejected。",
+    "【v2 定稿结论】基于 2026-11-27 CI 实测：文件级裁剪在这棵 staging 上是死路，不要再投入。",
+    "  1) 4 条占位候选规则合计只命中 53 个文件 / 0.2 MB = 全量 0.08%，收益 ≈0.02 秒；",
+    "  2) 文件数的 83.8% 是 .py(28,429) + .pyc(28,371)，96.9% 的文件都在 python/Lib 下；",
+    "     而 protected 恰好保护 *.py/*.pyc/*.js —— 结构上无法触碰真正的大头；",
+    "  3) 真正的杠杆在【依赖层】（装哪些包），不是【文件模式层】（删哪些后缀），",
+    "     见 dependency_levers：那属于 build_runtime.py / pip extras 的决策。",
+    "本文件现在的作用 = 记录「试过什么、实测收益多少、为什么不再做」，防止后人重复提案。"
   ],
   "protected": [
     "deeptutor",
@@ -40,49 +38,54 @@
       "kind": "path-prefix",
       "scope": "node",
       "match": ["node/npm", "node/npm.cmd", "node/npx", "node/npx.cmd"],
-      "state": "candidate",
-      "risk": "low",
-      "rationale": "运行时只执行 node.exe（server.js）；npm/npx 是包管理器 CLI",
-      "verify": ["backend-boot"]
+      "state": "rejected",
+      "measured": "CI dry-run 命中 4 文件 / 0.0 MB",
+      "rationale": "收益 ≈0.001 s。规则本身安全，但收益远低于任何回归风险阈值。"
     },
     {
       "id": "node-corepack",
       "kind": "path-prefix",
       "scope": "node",
       "match": ["node/corepack", "node/corepack.cmd", "node/node_modules/corepack"],
-      "state": "candidate",
-      "risk": "low",
-      "rationale": "corepack 只用于拉取/切换包管理器版本，运行时不使用",
-      "verify": ["backend-boot"]
+      "state": "rejected",
+      "measured": "CI dry-run 命中 47 文件 / 0.1 MB",
+      "rationale": "收益 ≈0.016 s。"
     },
     {
       "id": "node-headers",
       "kind": "path-prefix",
       "scope": "node",
       "match": ["node/include", "node/CHANGELOG.md", "node/README.md"],
-      "state": "candidate",
-      "risk": "low",
-      "rationale": "C 头文件仅供编译原生模块；README/CHANGELOG 无运行时用途",
-      "verify": ["backend-boot"]
+      "state": "rejected",
+      "measured": "CI dry-run 命中 2 文件 / 0.1 MB（node/include 在此 staging 不存在）",
+      "rationale": "收益 ≈0.001 s。"
     },
     {
       "id": "web-sourcemaps",
       "kind": "glob-in-scope",
       "scope": "deeptutor_web",
       "match": ["**/*.map"],
-      "state": "candidate",
-      "risk": "low",
-      "rationale": "浏览器调试用 source map；生产运行不加载。需确认未被打包进 standalone 的 manifest",
-      "verify": ["frontend-boot"]
+      "state": "rejected",
+      "measured": "signals: 全量仅 30 个 *.map / 257.6 KB（含 python 侧）",
+      "rationale": "收益 ≈0.01 s。"
     },
     {
-      "id": "tests-anywhere",
-      "kind": "glob-in-scope",
-      "scope": "*",
-      "match": ["**/tests/**", "**/test/**"],
+      "id": "node-node-modules",
+      "kind": "path-prefix",
+      "scope": "node",
+      "match": ["node/node_modules"],
       "state": "rejected",
-      "rationale": "评审否决：跨树通配不可控。setuptools/urllib3 等包内的 tests 子包可能被 __init__ 或 importlib 引用，误删导致运行期 ModuleNotFoundError，且难以定位。若确需清理，改为逐个包的精确 path-prefix 规则并逐条验证",
-      "verify": []
+      "measured": "node/node_modules = 2,018 文件 / 11.7 MB（npm + corepack 捆绑）",
+      "rationale": "node 侧唯一有体量的目标，但 npm 代码几乎全是 *.js/*.json → 被 protected 全量挡住，实际命中 0。要删须给 protected 开例外，收益仅 ≈0.69 s，不划算。"
+    },
+    {
+      "id": "site-packages-tests",
+      "kind": "glob-in-scope",
+      "scope": "python",
+      "match": ["python/Lib/site-packages/**/tests/**", "python/Lib/site-packages/**/test/**"],
+      "state": "rejected",
+      "measured": "signals: test*/ 目录内 3,245 文件 / 61.2 MB，全部在 python/Lib/site-packages",
+      "rationale": "收益 ≈1.10 s。但都是 *.py → 被 protected 挡住；且评审已否决跨树通配（部分包 tests 被 __init__ 引用）。风险收益不成比例。"
     },
     {
       "id": "distinfo-except-deeptutor",
@@ -90,8 +93,37 @@
       "scope": "python",
       "match": ["python/Lib/site-packages/*.dist-info/**"],
       "state": "rejected",
-      "rationale": "评审否决：部分库在 import 期通过 importlib.metadata 读自身 METADATA，删除会抛 PackageNotFoundError；deeptutor-*.dist-info/METADATA 更是关于页版本号的唯一来源",
-      "verify": []
+      "measured": ".dist-info 共 1,572 文件 / 9.1 MB",
+      "rationale": "收益 ≈0.53 s。部分库 import 期经 importlib.metadata 读自身 METADATA；deeptutor-*.dist-info/METADATA 是关于页版本号唯一来源。"
+    },
+    {
+      "id": "site-packages-type-stubs",
+      "kind": "glob-in-scope",
+      "scope": "python",
+      "match": ["python/Lib/site-packages/**/*.pyi", "python/Lib/site-packages/**/*.typed"],
+      "state": "rejected",
+      "measured": ".pyi 434 + .typed 163 = 597 文件 / 4.7 MB",
+      "rationale": "收益 ≈0.20 s；删了会破坏 IDE 类型提示（不影响运行），仍不值得。"
     }
-  ]
+  ],
+  "dependency_levers": {
+    "why": [
+      "文件数大头只能靠「少装包」解决，那是 build_runtime.py 的 extras / 依赖决策，",
+      "不属于本 policy 职责。以下 files/mb 为本地同版本 site-packages 实测代理",
+      "（.venv/Lib/site-packages, cp314）；staging 精确值可用 audit JSON 复核。",
+      "saves_sec 按实测 0.34 ms/文件 折算。"
+    ],
+    "candidates": [
+      { "pkg": "lark_oapi", "files": 21456, "mb": 59.3, "saves_sec": 7.3, "used_by": "partners/channels/feishu.py, lark_http.py", "verdict": "功能依赖（飞书/Lark 渠道）→ 产品决策，不能当优化项" },
+      { "pkg": "litellm", "files": 7317, "mb": 192.0, "saves_sec": 2.5, "used_by": "services/llm/utils.py 等 5 处（LLM 路由）", "verdict": "核心能力依赖 → 不可删" },
+      { "pkg": "anthropic", "files": 6136, "mb": 15.7, "saves_sec": 2.1, "used_by": "agents/loop/*、api/routers/settings.py 等 6 处", "verdict": "provider 依赖 → 除非砍 Claude provider" },
+      { "pkg": "botocore", "files": 2132, "mb": 21.8, "saves_sec": 0.72, "used_by": "本仓库 0 处 import（纯传递依赖）", "verdict": "★ 唯一「白拿」候选：确认传递父包后可移除" },
+      { "pkg": "onnxruntime", "files": 626, "mb": 52.5, "saves_sec": 0.21, "used_by": "本仓库 0 处 import（纯传递依赖）", "verdict": "★ 同上" }
+    ],
+    "protocol": [
+      "任何移除都必须过 4 项自检：关键模块 import / pkgutil.iter_modules 计数不变 /",
+      "importlib.metadata 版本可读 / node.exe 可执行；再加一次真实首启 smoke。",
+      "改 extras 会改变 dependencies_signature() → 下次构建全量重装（预期行为）。"
+    ]
+  }
 }

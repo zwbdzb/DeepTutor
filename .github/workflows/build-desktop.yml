@@ -217,6 +217,17 @@ jobs:
           $islDir = "C:\Program Files (x86)\Inno Setup 6\Languages"
           Invoke-WebRequest -Uri "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/ChineseSimplified.isl" -OutFile "$islDir\ChineseSimplified.isl"
 
+      # -ZstdArchive 在 CI 上需要 zstd.exe：BUILD_PY 是 cp312，没有 Python 3.14+
+      # 的 compression.zstd 回退。windows-2025 镜像自带 zstd（choco 布局在 PATH 上），
+      # 这步只把版本打进日志；缺工具时立刻给出明确错误，而不是让 build.ps1 中途抛错。
+      - name: Verify zstd (required by -ZstdArchive)
+        shell: pwsh
+        run: |
+          $z = (Get-Command zstd.exe -ErrorAction SilentlyContinue).Source
+          if (-not $z) { throw "zstd.exe not found on PATH; -ZstdArchive cannot build on this runner" }
+          Write-Host "zstd: $z"
+          & $z --version
+
       - name: Build runtime + exe + installer
         working-directory: desktop-shell
         env:
@@ -226,11 +237,16 @@ jobs:
         # -SkipWebBuild：web job 已构建前端、prepare_web_package 已打包 deeptutor_web，
         # 跳过 build.ps1 [0/3] 避免重复 npm run build。
         # 日常 push 和 release 都用 -FastInstaller（lzma2/fast）。
+        # -ZstdArchive：运行时归档改用 .tar.zst（单趟 tar -xf 解压，bsdtar ≥ 3.3 原生
+        # 支持）。实测解码 ~172 MB/s vs xz ~58 MB/s，配合 nocompression 的 [Files]
+        # 是把「安装器解压 runtime」这一段从 ~44s 降到 ~30s 的主要手段。
+        # setup 体积同步变小（归档更小）；不影响壳 exe、不影响 pyc 时间戳。
         # -MakeZip：额外让 build_runtime.py 产出 dist/runtime.zip，PyInstaller spec
         # 探测到后会把 runtime.zip 内嵌进 onefile exe。exe 双击即跑，无需安装器解包
-        # runtime.tar.xz。代价：runtime 被重复投递（exe 内嵌 + Inno [Files] 仍塞 tar.xz），
+        # runtime 归档。代价：runtime 被重复投递（exe 内嵌 + Inno [Files] 仍塞归档），
         # 安装包从 ~170MB 涨到 ~320MB，用户下载一次拿到完整离线运行时。
-        run: powershell -ExecutionPolicy Bypass -File build\build.ps1 -SkipWebBuild -FastInstaller
+        # ⚠️ 与 -ZstdArchive 同时开时，重复投递的字节数会翻倍，安装包显著变大。
+        run: powershell -ExecutionPolicy Bypass -File build\build.ps1 -SkipWebBuild -FastInstaller -ZstdArchive
 
       # 批次0（只读）：量化 staging 构成，为「裁剪文件数」提供决策数据。
       # 不删除任何文件、不改打包参数；JSON 作为 artifact 留存，便于两次构建间对比回归。

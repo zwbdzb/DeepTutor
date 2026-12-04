@@ -380,3 +380,139 @@ CI 的构建命令（默认仍是不带 `-ZstdArchive` 的 xz 路径）、任何
 4. 批次 3 等 §6.3 实测 + `dist` 体积复核再定；
 5. 每批完成后按 §8 跑 3 轮中位数，把数字回填到本文对应章节。
 
+
+---
+
+## 11. 实测定稿（2026-11-27，CI run 45971291236）
+
+> 数据来源：`staging-audit` artifact 的日志输出（staging = 真实发布形态），
+> `prune-dryrun` artifact，`Runtime budget gate` 输出。
+
+### 11.1 实测基线
+
+| 指标 | 实测值 |
+| --- | --- |
+| staging 文件数 | **67,759**（目录 6,387） |
+| staging 体积 | **1.265 GB**（均 18.2 KB/文件） |
+| 归档 `runtime.tar.xz` | **325 MB**（压缩比 3.7x） |
+| 安装包 setup | **345.5 MB** = 归档 325 + 壳 exe 19 + 图标等 |
+| `python/Lib` 占比 | **96.9% 文件 / 87% 体积** |
+| `.py` + `.pyc` | 28,429 + 28,371 = **56,800 文件（83.8%）**，配对率 99.8% |
+
+setup 345.5 MB ≈ 归档 325 MB + 壳，**没有出现两份 enabled runtime** —— 再次确认
+当前 CI 未开 `-MakeZip`，「重复 payload」为 0。
+
+### 11.2 三个假设的实测裁决
+
+| 假设 | 裁决 | 证据 |
+| --- | --- | --- |
+| 「web 产物是文件数大户」 | ❌ **证伪** | `.js` 仅 3,665 文件 / 66 MB；`deeptutor_web/.next/static/chunks` 342 文件 |
+| 「node 树可以砍很多」 | ❌ **基本证伪** | `node/` 共 2,032 文件（node.exe 1 个占 83.3 MB），其中 2,018 是 npm/corepack |
+| 「文件级裁剪能省可观时间」 | ❌ **证伪** | 4 条候选规则合计命中 **53 文件 / 0.2 MB = 0.08%**，≈0.02 秒 |
+
+**根因**：文件数的 83.8% 是 `.py`+`.pyc`，而保护策略恰好锁定 `*.py/*.pyc/*.js`
+—— 文件模式层结构上碰不到真正的大头。**文件级裁剪此路不通，已定稿否决**
+（`prune-policy.json` v2 把 8 条规则全部标 `rejected` 并写明实测收益）。
+
+### 11.3 修正后的耗时模型（用真实 1.265 GB 重算）
+
+| 组成 | 算式 | 结果 |
+| --- | --- | --- |
+| xz 解码 | 1,207 MiB ÷ 57.5 MiB/s | **≈21.0 s**（占 extract 48%） |
+| 67,759 次文件创建 + AV 扫描 | 67,759 × 0.34 ms | **≈23.0 s**（占 52%） |
+| extract 合计 | | ≈44 s（与用户实测 45.11 s 吻合 ✅） |
+
+### 11.4 现在唯一可落地的大杠杆：zstd
+
+| 项 | xz -3（现状） | zstd -19 | 差值 |
+| --- | --- | --- | --- |
+| 解码 1,207 MiB | 21.0 s | **7.0 s** | **−14.0 s** |
+| 归档体积 | 325 MB | ≈308 MB（按实测 −5.3% 折算，**待真机复核**） | −17 MB |
+
+`extract` 预计 44 s → **≈30 s**；安装总时长 69.99 s → **≈56 s（−20%）**。
+开关已实现（`build.ps1 -ZstdArchive`），并且本次 CI 已证明 `installer.iss`
+的 `{#RuntimeArchive}` 改动可以正常编译（setup 345.5 MB 成功产出）。
+
+### 11.5 第二大杠杆：依赖层少装包（唯一能压文件数的路）
+
+`files` 为本地同版本 site-packages 实测代理；`saves_sec` 按 0.34 ms/文件 折算。
+
+| 包 | 文件数 | 体积 | 可省 | 本仓库引用 | 裁决 |
+| --- | --- | --- | --- | --- | --- |
+| `lark_oapi` | 21,456 (31.7%) | 59.3 MB | 7.3 s | `partners/channels/feishu.py`、`lark_http.py` | 功能依赖（飞书渠道）→ **产品决策** |
+| `litellm` | 7,317 (10.8%) | 192 MB | 2.5 s | `services/llm/utils.py` 等 5 处 | 核心能力 → **不可删** |
+| `anthropic` | 6,136 | 15.7 MB | 2.1 s | `agents/loop/*` 等 6 处 | provider 依赖 → 除非砍 Claude |
+| `botocore` | 2,132 | 21.8 MB | 0.72 s | **0 处 import** | ★ 确认传递父包后可移除 |
+| `onnxruntime` | 626 | 52.5 MB | 0.21 s | **0 处 import** | ★ 同上 |
+
+注意：即便把 `lark_oapi` 全部删掉（−32% 文件），也只省 **7.3 s** —— 因为单文件成本
+只有 0.34 ms。**「少装包」的收益远小于直觉**，这也是为什么 zstd（−14 s）应当优先。
+
+### 11.6 定稿结论（优先级）
+
+| 顺序 | 动作 | 预期 | 风险 | 状态 |
+| --- | --- | --- | --- | --- |
+| 1 | 启用 `-ZstdArchive` | 安装 −14 s（−20%） | 低（已 CI 验证编译；installer 留 zstd 管道回退） | **已启用（2026-11-30，见 §12）** |
+| 2 | 清 `botocore` / `onnxruntime` 传递依赖 | −0.9 s + 少 74 MB | 中（需 4 项自检 + 首启 smoke） | 待定位传递父包 |
+| — | 文件级裁剪（8 条规则） | −0.02 s | 不值 | **已否决** |
+| — | 砍 `lark_oapi` / `litellm` / `anthropic` | −12 s | **功能损失** | 产品决策，非本项优化 |
+
+### 11.7 仍缺的两项数据
+
+1. **真机 3 轮安装中位数**：用 `tools/diag/measure-inno-install.ps1` 对比
+   xz 包（本次 CI 的 345.5 MB 产物）与 zstd 包，关注 `TB-DEPLOY timing extract`；
+2. **zstd 包的真实 setup 体积**：本文件里的 ≈308 MB 是按 8,000 文件子集 −5.3% 折算的，
+   必须以 `dist/ThinkBuddySetup-*.exe` 实测值替换。
+
+## 12. 决策记录：启用 zstd（2026-11-30）
+
+### 12.1 决定
+
+CI 的 Windows 构建命令追加 `-ZstdArchive`：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build\build.ps1 -SkipWebBuild -FastInstaller -ZstdArchive
+```
+
+**飞书 / Lark 渠道不动**（实测：`lark_oapi` 占 31.7% 文件却只占 1.2% 归档体积，
+砍掉仅省 8.3 s 且属产品决策，不作为本次优化手段）。
+
+### 12.2 为什么是 zstd 而不是别的
+
+| 手段 | extract 收益 | setup 体积 | 功能损失 | 落地成本 |
+| --- | --- | --- | --- | --- |
+| **zstd** | **−14.0 s** | −15 MB | **无** | 1 个开关 + 3 处小改 |
+| 砍 `lark_oapi` | −8.3 s | **−4 MB** | 丢渠道 | 30+ 文件（含 10 个测试必挂） |
+| 文件级裁剪（8 条规则） | −0.02 s | ≈0 | 无 | 已否决 |
+| Inno 逐文件展开 | **+346 s** | — | 无 | 禁止 |
+
+### 12.3 本次落地的四处改动
+
+| # | 文件 | 改动 |
+| --- | --- | --- |
+| 1 | `.github/workflows/build-desktop.yml` | 构建命令追加 `-ZstdArchive`；新增 `Verify zstd` 探针步骤（缺工具即明确报错，而非构建中途抛错） |
+| 2 | `desktop-shell/build/build.ps1` | `[2c]` 段把 `zstd.exe` 复制到 `build\`（PATH → `Program Files\zstd` → `tools\bin`），找不到时只告警；ISCC 侧按是否投递注入 `/DHaveZstdTool=1` |
+| 3 | `desktop-shell/build/installer.iss` | `[Files]` 增加 `#ifdef HaveZstdTool` 包裹的 `zstd.exe` 投递 —— **修掉原来的死代码**：`[Code]` 早在用 `{app}\tools\zstd.exe` 做管道回退，但此前从未投递过该文件 |
+| 4 | `desktop-shell/build/runtime-budget.json` | 预算下调到 xz 体积之下（archive 332→320、setup 352→340），一旦退回 xz 立即告警；`enforce` 仍为 false |
+
+### 12.4 三层前置条件（已验证 / 待验证）
+
+| 层 | 要求 | 状态 |
+| --- | --- | --- |
+| 构建机（本地） | `zstd.exe` 或 Python 3.14+ 的 `compression.zstd` | ✅ 本机 `py -3` = 3.14.7，实测可用（无 `zstd.exe` 时走单线程回退） |
+| CI runner | `zstd.exe` 在 PATH（BUILD_PY 是 cp312，无 `compression.zstd`） | ⚠️ windows-2025 镜像自带 zstd 1.6.0；**PATH 可用性由新增探针步骤保证**（缺失即红，不会静默失败） |
+| 构建自检 | 本机 `tar -tf` 能读 `.zst` | ✅ bsdtar 3.8.9 + libzstd/1.5.7 |
+| 用户机 | bsdtar ≥ 3.3（Win10 1803+）能解 `.zst` | ✅ 本机 10.0.26300；**老系统由 `{app}\tools\zstd.exe` 管道回退兜底（本次才真正随包）** |
+
+### 12.5 回滚
+
+删掉 CI 命令里的 `-ZstdArchive` 一个词即可 —— xz 分支、`{#RuntimeArchive}` 默认值
+（`runtime.tar.xz`）、ISPP 都是原样保留的双路径。
+
+### 12.6 仍需实测（不影响本决策本身）
+
+1. zstd 包的 `dist/ThinkBuddySetup-*.exe` 真实体积（替换 §11.4 的 ≈308 MB）；
+2. 真机 3 轮安装中位数，对比 `TB-DEPLOY timing extract`（目标 ~30 s）与
+   `TB-DEPLOY timing warmup_async`（应为 ≈0）。
+
+

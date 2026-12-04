@@ -206,6 +206,32 @@ try {
         # 归档文件名：installer.iss 的 [Files] 与 [Code] 都通过 /DRuntimeArchive 注入，
         # 因此这里必须是脚本级变量（第 3 步 ISCC 也要用）。
         $script:RuntimeArchiveName = if ($ZstdArchive) { 'runtime.tar.zst' } else { 'runtime.tar.xz' }
+
+        # zstd 安装端兜底工具：把 zstd.exe 落到 build\，由 installer.iss 的 [Files]
+        # （#ifdef HaveZstdTool）投递到 {app}\tools。极旧的 bsdtar（< 3.3，无 zstd
+        # 解码）解压 .tar.zst 失败时，[Code] 用它 + tar 管道兜底。
+        # 找不到 zstd.exe（例如只靠 Python 3.14 的 compression.zstd 压包）时跳过投递：
+        # 不影响建档，只是少了老系统兜底 —— ISCC 端靠 /DHaveZstdTool 决定是否引用它。
+        $script:StagedZstdExe = $null
+        if ($ZstdArchive) {
+            foreach ($cand in @(
+                (Get-Command zstd.exe -ErrorAction SilentlyContinue).Source,
+                "$env:ProgramFiles\zstd\zstd.exe",
+                (Join-Path $Root "tools\bin\zstd.exe")
+            )) {
+                if ($cand -and (Test-Path -LiteralPath $cand)) {
+                    $stagedZstd = Join-Path $Root "build\zstd.exe"
+                    Copy-Item -LiteralPath $cand -Destination $stagedZstd -Force
+                    $script:StagedZstdExe = $stagedZstd
+                    Write-Host ("  staged zstd.exe for installer fallback ({0:N1} MB)" -f ((Get-Item -LiteralPath $stagedZstd).Length / 1MB))
+                    break
+                }
+            }
+            if (-not $script:StagedZstdExe) {
+                Write-Host "  WARN: zstd.exe not found - installer will not ship the zstd fallback" -ForegroundColor Yellow
+            }
+        }
+
         Write-Host "[2c] packing $script:RuntimeArchiveName (single-archive install path) ..."
         Start-Stage
         $stageRoot = Join-Path $Root "runtime-build\staging"
@@ -355,6 +381,10 @@ with open(src, "rb") as fi, open(dst, "wb") as fo:
             elseif ($FastInstaller) { $isccArgs += "/DFastCompression" }
             # 归档文件名注入：iss 的 [Files] / [Code] 都读它（默认 xz，-ZstdArchive 时 .zst）
             $isccArgs += "/DRuntimeArchive=$script:RuntimeArchiveName"
+            # zstd.exe 是否随包：只有真的投递了才声明，否则 iss 不引用缺失文件（照常编译）
+            if ($script:StagedZstdExe -and (Test-Path -LiteralPath $script:StagedZstdExe)) {
+                $isccArgs += "/DHaveZstdTool=1"
+            }
             $isccArgs += @("/DMyAppVersion=$appVer", "/DMyOutputName=$safeVer", "build\installer.iss")
             & $iscc @isccArgs
             if ($LASTEXITCODE -ne 0) { throw "iscc failed" }

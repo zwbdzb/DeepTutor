@@ -23,6 +23,9 @@ build/runtime.tar
 build/runtime.tar.xz
 # -ZstdArchive 产物（同一份 staging 的 zstd 版本），体量同量级，同样绝不入库。
 build/runtime.tar.zst
+# -ZstdArchive 时 build.ps1 从 PATH 复制的 zstd.exe（投递给安装端做老系统回退），
+# 二进制不入库；CI 由 runner 镜像提供，本地由 tools\bin 或 PATH 提供。
+build/zstd.exe
 
 # pip 构建隔离临时目录（build isolation 的 site/ 与 tracker 哈希）。
 # 曾在 "合并mackpage" 提交里被误纳入版本库，纯噪声，永不入库。

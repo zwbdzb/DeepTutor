@@ -161,15 +161,18 @@ powershell -ExecutionPolicy Bypass -File build\build.ps1
 build\build.ps1 -SkipInstaller   # 只要 ThinkBuddyDesktop.exe，不编安装包（调试壳最快）
 build\build.ps1 -MakePortable    # 额外做 ThinkBuddyPortable.zip（~8 分钟，默认不做）
 build\build.ps1 -MakeZip         # 额外产 dist/runtime.zip（onefile 分发路径用）
-build\build.ps1 -ZstdArchive     # 运行时归档用 .tar.zst 而非 .tar.xz（实验性，见下）
+build\build.ps1 -ZstdArchive     # 运行时归档用 .tar.zst 而非 .tar.xz（CI 默认启用）
 ```
 
-> **`-ZstdArchive`（实验性，默认关闭）**：把 `[2c]` 的 `runtime.tar.xz` 换成
+> **`-ZstdArchive`（CI 已默认启用，本地默认关闭）**：把 `[2c]` 的 `runtime.tar.xz` 换成
 > `runtime.tar.zst`，installer 侧通过 `{#RuntimeArchive}` 自动跟随，仍是单趟
 > `tar -xf` 解压（bsdtar ≥ 3.3 原生支持 zstd）。
 > 本机实测（8,000 文件子集）：zstd-19 比 xz-3 **体积小 5.3%**、解压 **快 28.6%**。
 > 需要 `zstd.exe`（PATH 或 `tools\bin\zstd.exe`），或 Python 3.14+ 的
 > `compression.zstd` 作回退；都没有会直接报错，不静默降级。
+> 找到 `zstd.exe` 时 build.ps1 会把它复制到 `build\` 并随包投递到 `{app}\tools`
+> ——老系统（bsdtar < 3.3）解压失败时由它 + tar 管道兜底。
+> 决策记录：`docs/packaging-optimization.md` §12。
 > 决策数据与启用前置条件见 [`packaging-optimization.md`](packaging-optimization.md) §6。
 
 > `-SkipRuntime` 参数仅为兼容保留：**版本门禁现在永远执行，无法跳过**（曾因跳过

@@ -1,5 +1,6 @@
 ---
 name: research-assistant
+display_name: 研究助理
 description: Rigorous research assistant focused on citations, methodology, and critical
   analysis
 category: education

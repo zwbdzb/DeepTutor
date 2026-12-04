@@ -127,6 +127,12 @@ Source: "..\assets\icon_owl.png";        DestDir: "{app}\assets"; Flags: ignorev
 ; ignoreversion：归档没有可比较的版本资源。
 ; 文件名由 {#RuntimeArchive} 决定（默认 runtime.tar.xz；build.ps1 -ZstdArchive 时为 .zst）。
 Source: "..\build\{#RuntimeArchive}"; DestDir: "{app}"; Flags: nocompression ignoreversion
+; zstd 安装端兜底工具：仅当 build.ps1 用 -ZstdArchive 且本机找到 zstd.exe 时投递
+; （通过 /DHaveZstdTool=1 注入）。极旧 bsdtar（< 3.3）解不了 .zst 时，[Code] 用它
+; 与 tar 管道解压，避免整包安装失败。未投递时该回退分支自然不触发。
+#ifdef HaveZstdTool
+Source: "..\build\zstd.exe"; DestDir: "{app}\tools"; Flags: nocompression ignoreversion
+#endif
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\assets\icon.ico"

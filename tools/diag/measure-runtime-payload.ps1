@@ -46,7 +46,17 @@ if (-not $ProjectRoot) {
 }
 if (-not $StagingPath) { $StagingPath = Join-Path $ProjectRoot 'desktop-shell\runtime-build\staging' }
 if (-not $DistPath)    { $DistPath    = Join-Path $ProjectRoot 'desktop-shell\dist' }
-if (-not $ArchivePath) { $ArchivePath = Join-Path $ProjectRoot 'desktop-shell\build\runtime.tar.xz' }
+if (-not $ArchivePath) {
+    # 归档格式随 -ZstdArchive 变化（runtime.tar.zst / .xz / 未压缩 .tar）。
+    # 默认按优先级自动探测，避免换格式后这里静默报「缺失」；显式传 -ArchivePath 时以参数为准。
+    $archiveCandidates = @('runtime.tar.zst', 'runtime.tar.xz', 'runtime.tar')
+    $ArchivePath = $null
+    foreach ($archiveName in $archiveCandidates) {
+        $candidate = Join-Path $ProjectRoot ('desktop-shell\build\' + $archiveName)
+        if (Test-Path -LiteralPath $candidate) { $ArchivePath = $candidate; break }
+    }
+    if (-not $ArchivePath) { $ArchivePath = Join-Path $ProjectRoot 'desktop-shell\build\runtime.tar.zst' }
+}
 
 function Format-Size {
     param([double]$Bytes)
@@ -169,7 +179,7 @@ if (Test-Path -LiteralPath $ArchivePath) {
     Write-Host ('  归档大小 : ' + (Format-Size $archiveBytes) + '  (' + $archiveBytes + ' bytes)')
     Write-Host ('  修改时间 : ' + $fi.LastWriteTime)
 } else {
-    Write-Host '  [缺失] runtime.tar.xz 不存在（build.ps1 的 [2c] 步骤只在未传 -SkipInstaller 时生成）。'
+    Write-Host '  [缺失] runtime 归档（.zst / .xz / .tar）不存在（build.ps1 的 [2c] 步骤只在未传 -SkipInstaller 时生成）。'
     Write-Host '         【需人工采集】' -ForegroundColor DarkYellow
 }
 
@@ -189,9 +199,9 @@ $ratio = $null
 if ($stagingStats -and $archiveBytes -gt 0) {
     $ratio = [math]::Round(($stagingStats.Bytes / $archiveBytes), 2)
     Write-Host ''
-    Write-Host '=== 压缩比（staging 树 / runtime.tar.xz） ===' -ForegroundColor Cyan
+    Write-Host '=== 压缩比（staging 树 / runtime 归档） ===' -ForegroundColor Cyan
     Write-Host ('  staging 解压后 : ' + $stagingStats.Size)
-    Write-Host ('  runtime.tar.xz : ' + (Format-Size $archiveBytes))
+    Write-Host ('  ' + (Split-Path $ArchivePath -Leaf) + ' : ' + (Format-Size $archiveBytes))
     Write-Host ('  压缩比          : ' + $ratio + ' : 1  （归档 = 解压后体积的 ' +
         [math]::Round(100.0 * $archiveBytes / $stagingStats.Bytes, 1) + '%）')
 }

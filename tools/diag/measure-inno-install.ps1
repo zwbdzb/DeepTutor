@@ -165,7 +165,18 @@ $argList += '/MERGETASKS="!desktopicon,!autostart"'
 Write-Host ''
 Write-Host (' 启动: ' + $setupItem.Name + ' ' + ($argList -join ' ')) -ForegroundColor DarkGray
 
-$archivePath = Join-Path $InstallDir 'runtime.tar.xz'
+# 归档文件名随归档格式变化：`-ZstdArchive` 时是 runtime.tar.zst，默认 runtime.tar.xz。
+# 安装目录在安装开始前还不存在，所以这里只准备候选列表，每轮轮询再解析一次。
+# 顺序即优先级：zstd（CI 新默认）→ xz（旧包 / 回滚后）→ 未压缩 tar（对照实验）。
+$archiveCandidates = @('runtime.tar.zst', 'runtime.tar.xz', 'runtime.tar')
+function Resolve-ArchivePath {
+    foreach ($name in $archiveCandidates) {
+        $candidate = Join-Path $InstallDir $name
+        if (Test-Path -LiteralPath $candidate) { return $candidate }
+    }
+    return $null
+}
+$archivePath = $null
 $stagingExe  = Join-Path $InstallDir 'runtime.new\python\python.exe'
 $targetExe   = Join-Path $InstallDir 'runtime\python\python.exe'
 
@@ -198,14 +209,16 @@ while (-not $proc.HasExited) {
         if ($mp.WorkingSet64 -gt $mpPeakWS) { $mpPeakWS = $mp.WorkingSet64 }
     }
 
-    # runtime.tar.xz 落盘 + 体积稳定点
-    if (Test-Path -LiteralPath $archivePath) {
-        $item = Get-Item -LiteralPath $archivePath -ErrorAction SilentlyContinue
+    # runtime 归档落盘 + 体积稳定点（.zst / .xz / .tar 任一形态）
+    $archiveNow = Resolve-ArchivePath
+    if ($archiveNow) {
+        $item = Get-Item -LiteralPath $archiveNow -ErrorAction SilentlyContinue
         $len = -1
         if ($item) { $len = $item.Length }
         if ($null -eq $archiveFirstSeen) {
             $archiveFirstSeen = Get-Date
-            Add-Event -Name 'archive_first_seen' -At $archiveFirstSeen -Note (Format-Size $len)
+            $archivePath = $archiveNow
+            Add-Event -Name 'archive_first_seen' -At $archiveFirstSeen -Note ((Split-Path $archiveNow -Leaf) + ' ' + (Format-Size $len))
         }
         if ($len -ne $archiveLastSize) { $archiveLastSize = $len; $archiveLastChange = Get-Date }
     }
@@ -265,7 +278,7 @@ if ($entries.Count -gt 0) { $logStart = $entries[0] }
 $mProcess    = Get-FirstMatch -Entries $entries -Pattern '^Starting the installation process'
 $firstDest   = Get-FirstMatch -Entries $entries -Pattern '^Dest filename:'
 $lastDest    = Get-LastMatch  -Entries $entries -Pattern '^Dest filename:'
-$archiveDest = Get-FirstMatch -Entries $entries -Pattern '^Dest filename: .*runtime\.tar\.xz'
+$archiveDest = Get-FirstMatch -Entries $entries -Pattern '^Dest filename: .*runtime\.tar\.(xz|zst|tar)'
 $deployEnter = Get-FirstMatch -Entries $entries -Pattern '^TB-DEPLOY enter'
 $deployDone  = Get-FirstMatch -Entries $entries -Pattern '^TB-DEPLOY done'
 $succeeded   = Get-FirstMatch -Entries $entries -Pattern '^Installation process succeeded'
@@ -273,7 +286,7 @@ $uninstSave  = Get-FirstMatch -Entries $entries -Pattern '^Saving uninstall info
 
 $tb = @{}
 foreach ($e in $entries) {
-    $m = [regex]::Match($e.Message, '^TB-DEPLOY timing (?<k>extract|swap|warmup|total) (?<v>\d+)ms$')
+    $m = [regex]::Match($e.Message, '^TB-DEPLOY timing (?<k>warmup_async|warmup|extract|swap|total) (?<v>\d+)ms$')
     if ($m.Success) { $tb[$m.Groups['k'].Value] = [double]$m.Groups['v'].Value / 1000.0 }
 }
 
@@ -289,10 +302,10 @@ if ($firstDest -and $fileWriteEnd) {
     Add-Phase '2b. [Files] 文件写入' (($fileWriteEnd.Time - $firstDest.Time).TotalSeconds) 'install.log'
 }
 if ($archiveDest -and $fileWriteEnd -and ($fileWriteEnd.Time -ge $archiveDest.Time)) {
-    Add-Phase '2c. runtime.tar.xz 写入' (($fileWriteEnd.Time - $archiveDest.Time).TotalSeconds) 'install.log'
+    Add-Phase '2c. runtime 归档写入' (($fileWriteEnd.Time - $archiveDest.Time).TotalSeconds) 'install.log'
 }
 
-if ($tb.ContainsKey('extract')) { Add-Phase '3a. tar 解压 runtime.tar.xz' $tb['extract'] 'TB-DEPLOY timing' }
+if ($tb.ContainsKey('extract')) { Add-Phase '3a. tar 解压 runtime 归档' $tb['extract'] 'TB-DEPLOY timing' }
 if ($tb.ContainsKey('swap'))    { Add-Phase '3b. 删旧 runtime + 改名就位' $tb['swap'] 'TB-DEPLOY timing' }
 # 2026-11 起预热改为异步派发（ewNoWait）：此数值是「派发耗时」≈0，
 # 不再是「等待导入完成」的耗时；真实预热在安装结束后后台继续。
@@ -331,7 +344,7 @@ if ($events.Count -gt 0) {
     Write-Host '  (无事件)'
 }
 if ($archiveFirstSeen -and $archiveLastChange) {
-    Write-Host ('  runtime.tar.xz 落盘 -> 体积稳定: ' +
+    Write-Host ('  runtime 归档落盘 -> 体积稳定: ' +
         [math]::Round(($archiveLastChange - $archiveFirstSeen).TotalSeconds, 2) + ' s' +
         '（0 表示拷贝快于轮询间隔，以 install.log 为准）')
 }

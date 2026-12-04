@@ -1,18 +1,24 @@
 {
-  "version": 1,
+  "version": 3,
   "enforce": false,
-  "generated": "2026-11-27",
+  "generated": "2026-11-30",
+  "baseline": {
+    "source": "CI run 45971291236 (dev1112_Tracking) — xz 归档时代的真实发布形态",
+    "staged_files": 67759,
+    "archive_mb": 325,
+    "setup_mb": 345.5
+  },
   "note": [
-    "CI 体积/文件数预算。enforce=false 时只打 warning 注释，不失败构建——",
-    "因为首版尚未拿到 audit_staging.py 的实测基线，任何硬编码数字都是猜的。",
-    "收紧流程：",
-    "  1) 先跑一次构建，取 staging-audit artifact 里的 totals.files 与 archive MB；",
-    "  2) 把它们填进下面的 max_* 字段（当前为 null = 不判定）；",
-    "  3) 验证 1~2 个 PR 后把 enforce 改为 true；",
-    "  4) 每完成一条裁剪规则，就把预算下调到新实测值再减 2%。",
-    "max_setup_mb 对应 dist/ThinkBuddySetup-*.exe；max_archive_mb 对应 build/runtime.tar*。"
+    "基线来自 2026-11-27 的 CI 实测（见 baseline），是 xz 归档 + 67759 文件时的数值。",
+    "2026-11-30 起 CI 改用 -ZstdArchive（runtime.tar.zst）：归档与 setup 预期同步变小，",
+    "max_archive_mb / max_setup_mb 已下调到「xz 体积之下」，这样一旦退回 xz 会直接告警。",
+    "首次 zstd 构建出数后，把 baseline 换成新实测值，再按 +1.5% 重新定阈值。",
+    "enforce=false 时超预算只打 ::warning，不红构建 —— 先观察 1~2 个 PR 的波动",
+    "（依赖升级会自然带来几百个文件的抖动），确认阈值合理后再改成 true。",
+    "注意：文件级裁剪已被实测否决（见 prune-policy.json 的 v2 结论），",
+    "下调配额的唯一正当理由是「依赖层少装包」，不是删后缀。"
   ],
-  "max_staged_files": null,
-  "max_archive_mb": null,
-  "max_setup_mb": null
+  "max_staged_files": 69000,
+  "max_archive_mb": 320,
+  "max_setup_mb": 340
 }
