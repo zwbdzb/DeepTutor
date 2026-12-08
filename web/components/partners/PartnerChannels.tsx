@@ -32,6 +32,20 @@ const LEGACY_GLOBAL_DELIVERY_KEYS = new Set([
   "sendToolHints",
 ]);
 
+/**
+ * Channels kept in the backend but hidden from the Partners UI.
+ */
+const HIDDEN_CHANNELS = new Set([
+  "telegram",
+  "discord",
+  "msteams",
+  "slack",
+  "whatsapp",
+  "matrix",
+  "mattermost",
+  "zulip",
+]);
+
 function stripLegacyGlobalDelivery(channels: Record<string, unknown>) {
   return Object.fromEntries(
     Object.entries(channels).filter(
@@ -63,7 +77,15 @@ export default function PartnerChannels({
   const loadCatalog = useCallback(async () => {
     setCatalogError(false);
     try {
-      setSchemaCatalog(await getChannelSchemas());
+      const catalog = await getChannelSchemas();
+      setSchemaCatalog({
+        ...catalog,
+        channels: Object.fromEntries(
+          Object.entries(catalog.channels).filter(
+            ([name]) => !HIDDEN_CHANNELS.has(name.toLowerCase()),
+          ),
+        ),
+      });
     } catch {
       setSchemaCatalog(null);
       setCatalogError(true);
