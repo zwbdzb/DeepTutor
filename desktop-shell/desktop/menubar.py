@@ -136,6 +136,33 @@ def _download_progress(received: int, total: int) -> None:
         _toast(f"正在下载更新…（{received // 1024 // 1024} MB）")
 
 
+def _update_package_path(manifest: dict):
+    """manifest 对应安装包在更新缓存目录里的落地路径（命名与下载保持一致）。"""
+    filename = os.path.basename(urllib.parse.urlparse(manifest["url"]).path) \
+        or "ThinkBuddySetup.exe"
+    return ROOT / "updates" / filename
+
+
+def _cached_update_package(manifest: dict):
+    """磁盘上是否已有该版本的完整安装包；有则返回路径，否则 None。
+
+    可安全复用的依据：``updater.download`` 只在长度与 SHA256 全部校验通过后
+    才 ``os.replace`` 到目标路径，所以该路径只可能是「不存在」或「完整包」，
+    中断只会留下 ``.part`` 残骸。这里额外比对清单里的 size 作为廉价兜底。
+    """
+    dest = _update_package_path(manifest)
+    try:
+        if not dest.is_file():
+            return None
+        expected = manifest.get("size")
+        if isinstance(expected, int) and expected > 0 and dest.stat().st_size != expected:
+            log.info("cached package size mismatch, will re-download: %s", dest)
+            return None
+        return dest
+    except OSError:
+        return None
+
+
 def _download_and_verify(manifest: dict, notify: bool = True,
                          job: dict | None = None):
     """下载到 ROOT/updates 并做 SHA256 校验；失败返回 None。
@@ -158,9 +185,7 @@ def _download_and_verify(manifest: dict, notify: bool = True,
             _download_progress(received, total)
 
     dest_dir = ROOT / "updates"
-    filename = os.path.basename(urllib.parse.urlparse(manifest["url"]).path) \
-        or "ThinkBuddySetup.exe"
-    dest = dest_dir / filename
+    dest = _update_package_path(manifest)
     try:
         updater.download(
             manifest["url"],
@@ -172,9 +197,11 @@ def _download_and_verify(manifest: dict, notify: bool = True,
         log.warning("update download failed: %s", exc)
         if _should_notify():
             dialogs.message_box("更新失败", str(exc), 0x10)  # MB_ICONERROR
+        # 失败时不动缓存：已经下好并校验过的旧包要留着，下次启动可直接复用，
+        # 不能因为这次没下成功就把用户手上「能装的包」清掉。
         return None
-    finally:
-        updater.cleanup_updates_dir(dest_dir, keep=dest)
+    # 仅下载成功才清理：新包已校验落盘，清掉目录里其余过期包。
+    updater.cleanup_updates_dir(dest_dir, keep=dest)
     return dest
 
 
@@ -331,8 +358,17 @@ def _check_updates(api, manual: bool = True) -> None:
         log.info("v%s 已被用户忽略，跳过自动下载", version)
         return
 
-    # 已经下好过（角标已亮 / 用户上次点了 ✕ 收起）：直接复用，不再下 150MB
+    # 已有可用安装包：内存记录（角标已亮 / 本次会话 ✕ 收起）或磁盘缓存
+    # （上次运行下好、进程退出后安装包仍在 ROOT/updates）。命中即复用，
+    # 不再重复下载 150MB —— 不进入下载任务也就不会触发缓存目录清理。
     cached = str(_READY_UPDATE.get("path") or "")
+    if not (str(_READY_UPDATE.get("version") or "") == version
+            and cached and os.path.exists(cached)):
+        disk_cached = _cached_update_package(manifest)
+        if disk_cached is not None:
+            _READY_UPDATE = {"version": version, "path": str(disk_cached)}
+            cached = str(disk_cached)
+            log.info("reuse cached update package v%s: %s", version, disk_cached)
     if (str(_READY_UPDATE.get("version") or "") == version
             and cached and os.path.exists(cached)):
         if manual:
