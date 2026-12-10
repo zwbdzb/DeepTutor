@@ -460,7 +460,7 @@ def _prompt_restart_now(version: str, api) -> None:
         _DISMISSED_VERSION = version
 
 
-def install_ready_update(api) -> None:
+def install_ready_update(api) -> bool:
     """标题栏角标「有新版本，点击重启」：静默安装 + 自退重启。
 
     安装包已由 _check_updates 下好并校验过 SHA256（见 _READY_UPDATE）。
@@ -469,11 +469,14 @@ def install_ready_update(api) -> None:
     中止——app 已被强杀、新版没装上、也不会重启。走与关窗一致的优雅退出
     （停后端进程树、释放单实例锁），安装器到场时已无进程可关，装完由
     [Run] 段自动拉起新版。
+
+    返回 True 表示安装器已放出且本进程正在退出；False 表示包丢失或安装器
+    启动失败（此时进程仍在运行，调用方可继续原流程）。
     """
     path = str(_READY_UPDATE.get("path") or "")
     if not path or not os.path.exists(path):
         _toast("更新包已丢失，请重新检查更新", kind="error", duration_ms=3000)
-        return
+        return False
     _toast("正在安装更新…")
     try:
         # 版本号透传给更新进度窗标题（_READY_UPDATE 由 _check_updates 填充）。
@@ -481,8 +484,9 @@ def install_ready_update(api) -> None:
     except updater.UpdateError as exc:
         from desktop import dialogs
         dialogs.message_box("更新失败", str(exc), 0x10)  # MB_ICONERROR
-        return
+        return False
     _graceful_exit_for_update(api)
+    return True
 
 
 def dismiss_ready_update() -> None:
@@ -514,6 +518,72 @@ def _graceful_exit_for_update(api) -> None:
         time.sleep(0.1)
     log.warning("graceful exit timed out; hard exit for update")
     os._exit(0)
+
+
+# 启动强制更新闸门的清单检查超时：比普通检查更短——它挡在 bootstrap 之前，
+# 服务器不可达时必须尽快放行，绝不能拖住启动。
+_FORCED_CHECK_TIMEOUT = 3.0
+
+
+def apply_forced_update(api) -> bool:
+    """启动闸门：本机低于 min_version 且本地已有安装包 → 立刻装并自退。
+
+    必须在 bootstrap 之前调用（见 ``main._on_window_ready``）。命中时用户看到
+    的是「正在更新」而不是主界面：``run_installer`` 会拉起独立的 PowerShell
+    进度窗，本进程随即优雅退出，装完由安装器拉起新版——即「点开就直接更新」。
+
+    首次命中强制更新的用户本地还没有包，这里返回 False 正常启动，由启动后的
+    静默检查在后台把包下好；**下次**启动时才由本闸门安装（方案 A）。
+
+    返回 True 表示已接管启动流程（安装器已放出、本进程正在退出）；
+    False 表示不强制 / 本地无包 / 断网，调用方继续正常启动。
+    """
+    global _READY_UPDATE
+
+    if not getattr(sys, "frozen", False):
+        return False
+    try:
+        base = auth_config.update_base(ROOT)
+    except Exception:  # noqa: BLE001  更新源解析失败不该拦启动
+        log.exception("forced update: resolve update base failed")
+        return False
+    if not base:
+        return False
+
+    api.set_status("boot", "正在检查更新…")
+    try:
+        manifest = updater.check_latest(base, timeout=_FORCED_CHECK_TIMEOUT)
+    except updater.UpdateError as exc:
+        # 断网 / 清单异常：放行进旧版，下次启动再试。
+        log.warning("forced update check skipped: %s", exc)
+        return False
+
+    installed = __version__ or updater.installed_version()
+    version = str(manifest["version"])
+    min_version = str(manifest.get("min_version") or "")
+    if not updater.forced_by_min_version(min_version, installed):
+        return False
+    if not updater.is_newer(version, installed):
+        # 清单自身异常（min_version 高于 version）时不自装：否则每次启动都会
+        # 把同一个版本重装一遍，形成死循环。
+        log.warning(
+            "forced update ignored: manifest version %s not newer than installed %s",
+            version, installed,
+        )
+        return False
+
+    cached = _cached_update_package(manifest)
+    if cached is None:
+        log.info(
+            "forced update v%s required but no cached package; "
+            "start normally and download in background", version,
+        )
+        return False
+
+    _READY_UPDATE = {"version": version, "path": str(cached)}
+    log.info("forced update v%s: installing cached package before bootstrap", version)
+    api.set_status("boot", f"正在更新到 v{version}…")
+    return install_ready_update(api)
 
 
 # 启动自动检查的延迟：等窗口渲染、后端 bootstrap 与登录态就绪后再查，

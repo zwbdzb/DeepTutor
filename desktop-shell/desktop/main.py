@@ -47,6 +47,7 @@ from desktop.engine_log_tail import EngineLogTail
 from desktop.inject import AccountChipInjector, ToastInjector
 from desktop.menubar import (
     _auto_check_updates_on_startup,
+    apply_forced_update,
     build_native_menu,
     dismiss_ready_update,
     install_ready_update,
@@ -877,7 +878,11 @@ def main() -> int:
     try:
         # webview.start(func) 的 func 在独立线程跑，与原生窗口创建并发；
         # bootstrap 内部有健康检查兜底，托盘平台钩子则等 events.shown。
-        def _on_window_ready() -> None:
+        def _start_after_update_gate() -> None:
+            # 强制更新闸门：低于服务器 min_version 且本地已有安装包时，这里
+            # 直接装掉并自退（进度窗 → 安装器拉起新版），不会进主界面。
+            if apply_forced_update(api):
+                return
             threading.Thread(
                 target=bootstrap, args=(window, api, auth), daemon=True
             ).start()
@@ -888,8 +893,16 @@ def main() -> int:
                 daemon=True,
                 name="dt-auto-update",
             ).start()
-            # 平台钩子（mac delegate / 关机放行）须等 pywebview 建完窗口再装。
+
+        def _on_window_ready() -> None:
+            # 平台钩子（mac delegate / 关机放行）须等 pywebview 建完窗口再装，
+            # 且不能排在更新闸门后面：闸门最长要等一次 3s 的网络超时。
             tray.on_window_ready()
+            threading.Thread(
+                target=_start_after_update_gate,
+                daemon=True,
+                name="dt-startup-update-gate",
+            ).start()
 
         tray.start()
         webview.start(_on_window_ready, debug=False)
