@@ -20,10 +20,25 @@ import ChannelIcon from "@/components/partners/ChannelIcon";
 import { useDiscussionModeLabel } from "@/components/partners/group/DiscussionModePicker";
 import PartnerAvatar from "@/components/partners/PartnerAvatar";
 
+// Channels kept in the backend but hidden from the Partners UI.
+const HIDDEN_CHANNELS = new Set([
+  "telegram",
+  "discord",
+  "msteams",
+  "slack",
+  "whatsapp",
+  "matrix",
+  "mattermost",
+  "zulip",
+]);
+
 function channelNames(partner: PartnerInfo): string[] {
   if (Array.isArray(partner.channels)) {
     return partner.channels.filter(
-      (n) => n !== "send_progress" && n !== "send_tool_hints",
+      (n) =>
+        n !== "send_progress" &&
+        n !== "send_tool_hints" &&
+        !HIDDEN_CHANNELS.has(n.toLowerCase()),
     );
   }
   return [];
@@ -108,7 +123,7 @@ export default function PartnersPage() {
           </p>
           <p className="mt-1.5 max-w-sm text-[12.5px] leading-relaxed text-[var(--muted-foreground)]">
             {t(
-              "Create a partner, give it a soul and a slice of your library, then talk to it here or from Feishu, Telegram, Slack and more.",
+              "Create a partner, give it a soul and a slice of your library, then talk to it here or from Feishu, WeCom and more.",
             )}
           </p>
           <Link

@@ -470,7 +470,7 @@ export default function NewPartnerPage() {
               </dl>
               <p className="text-[12.5px] text-[var(--muted-foreground)]">
                 {t(
-                  "You can connect Feishu, Telegram, Slack and more right after creating.",
+                  "You can connect Feishu, WeCom and more right after creating.",
                 )}
               </p>
               {error && (
