@@ -88,6 +88,10 @@ a = Analysis(
         # 静态分析扫不到；漏了它 frozen 产物运行到建连那一刻才炸）。
         "websockets",
         "websockets.sync.client",
+        # 手机遥控 M2/M3：配对码申领 + 文件隧道接收端（prompt-pc-m2m3 §0 要求显式列出，
+        # 不依赖 PyInstaller 顺着 desktop/relay/__init__.py 的静态分析）。
+        "desktop.relay.pairing",
+        "desktop.relay.file_tunnel",
     ],
     hookspath=[],
     runtime_hooks=[],

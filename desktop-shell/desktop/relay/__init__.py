@@ -1,28 +1,50 @@
-"""手机遥控中继接入层（M1：只做"打通"）。
+"""手机遥控中继接入层。
 
-对外只有两个入口：:func:`start_worker` / :func:`stop_worker`。
-其余模块都是内部实现，包外不要直接 import —— 这一层的形状（线程、重连、状态）
-随时会随 M2/M3 变化，收窄出口是为了以后能改。
+对外入口（包外只应调这几个，其余模块是实现细节）：
+
+* :func:`start_worker` / :func:`stop_worker` / :func:`worker_status` — 长连接生命周期
+* :func:`request_pairing_code` / :func:`current_pairing_code` / :func:`pairing_service`
+  — M2 配对码申领（托盘「配对手机…」用）
+* :func:`allowed_roots` / :func:`root_store` — M3 文件隧道可访问目录（托盘「可访问目录…」用）
+* :func:`resolve_device_relay` — 地址解析（日志/诊断）
 
 M1 的范围（故意不做的见方案 §7.2）：只有一条链路
     手机 → 中继 → 本机 /ws → 后端跑 turn → stream_event 逐字回流
-不做设备列表、不做文件隧道、不做托盘状态灯、不做多手机并发。
+M2：申领配对码（带 name/platform）
+M3：文件隧道（`relay.http.*` 帧，白名单目录 + Range + 列目录）
 """
 from __future__ import annotations
 
 import logging
 import threading
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from . import config as relay_config
 from .connection import RelayWorker
+from .pairing import PairingAuthError, PairingCode, PairingError, PairingService
 
 log = logging.getLogger("dt.relay")
 
 _worker: Optional[RelayWorker] = None
+_pairing: Optional[PairingService] = None
+_platform_token_provider: Optional[Callable[[], str]] = None
 _lock = threading.Lock()
 
-__all__ = ["start_worker", "stop_worker", "worker_status", "resolve_device_relay"]
+__all__ = [
+    "PairingAuthError",
+    "PairingCode",
+    "PairingError",
+    "PairingService",
+    "allowed_roots",
+    "current_pairing_code",
+    "pairing_service",
+    "request_pairing_code",
+    "resolve_device_relay",
+    "root_store",
+    "start_worker",
+    "stop_worker",
+    "worker_status",
+]
 
 # 地址解析是包内唯一"值得被外部直接调用一次"的东西（用于日志/诊断）
 from .config import resolve_device_relay  # noqa: E402
@@ -36,17 +58,31 @@ def start_worker(
     base_provider: Callable[[], str] = relay_config.resolve_device_relay,
     stop_event: Optional[threading.Event] = None,
     loopback_token_provider: Optional[Callable[[], str]] = None,
+    roots_provider: Optional[Callable[[], list[str]]] = None,
 ) -> Optional[RelayWorker]:
     """启动遥控通道（幂等）。返回 ``None`` 表示没启用（地址未配置）。
 
     ``port_provider`` 必须是**每次调用都读当前端口**的可调用对象：后端端口在
     shell 托管模式下是 ephemeral 的，重启后可能变（``process.py:827`` 回读实际端口）。
     长连接不能吊在一个会变的数字上。
+
+    幂等判定看 ``is_alive()`` 而不是 ``is not None``：M1 里 worker 收到
+    4001/4003/4008/4029（或测试注入的 STOP）后线程会自己退出，但 ``_worker``
+    仍指向那个死对象 —— 旧实现会让入口永远返回死 worker，遥控永久不可用。
     """
-    global _worker
+    global _worker, _platform_token_provider
     with _lock:
-        if _worker is not None:
+        if platform_token_provider is not None:
+            _platform_token_provider = platform_token_provider
+        if _worker is not None and _worker.is_alive():
             return _worker
+        if _worker is not None:
+            # 线程已结束的旧 worker：清掉引用，重建一个新实例
+            log.info("遥控通道旧 worker 已停止（%s），重新拉起", _worker.state.stopped_reason or "线程退出")
+            _worker = None
+            # 旧 worker 的 bridge 若没被 STOP 分支收掉（如 push 了自定义 stop_event），补一次
+            # 清理失败也不影响新建（daemon 线程 / 旧对象将被 GC）。
+            # 注：旧对象已无引用，stop() 不能再调（会阻塞 join 已结束的线程但无害），略过。
         worker = RelayWorker(
             port_provider=port_provider,
             platform_token_provider=platform_token_provider,
@@ -54,18 +90,21 @@ def start_worker(
             base_provider=base_provider,
             stop_event=stop_event,
             loopback_token_provider=loopback_token_provider,
+            roots_provider=roots_provider,
         )
         if not worker.start():
             return None
         _worker = worker
+        _pairing_reset_locked()
         log.info("遥控通道已启动：%s", relay_config.describe_device_relay())
         return worker
 
 
 def stop_worker() -> None:
-    global _worker
+    global _worker, _pairing
     with _lock:
         worker, _worker = _worker, None
+        _pairing = None
     if worker is None:
         return
     try:
@@ -76,13 +115,77 @@ def stop_worker() -> None:
 
 
 def worker_status() -> str:
-    """一行人类可读状态（M1 只进日志；M3 才接托盘状态灯）。"""
+    """一行人类可读状态（可进日志 / 诊断）。若有未过期的配对码会附在末尾。"""
     worker = _worker
     if worker is None:
-        return "未启动"
-    state = worker.state
-    if state.stopped_reason:
-        return f"已停止（{state.stopped_reason}）"
-    if worker.pod:
-        return f"已连接 pod={worker.pod} attempts={state.attempts}"
-    return f"连接中 attempts={state.attempts} last_delay={state.last_delay:.1f}s"
+        text = "未启动"
+    else:
+        state = worker.state
+        if state.stopped_reason:
+            text = f"已停止（{state.stopped_reason}）"
+        elif worker.pod:
+            text = f"已连接 pod={worker.pod} attempts={state.attempts}"
+        else:
+            text = f"连接中 attempts={state.attempts} last_delay={state.last_delay:.1f}s"
+    code = current_pairing_code()
+    if code is not None:
+        remaining = code.remaining()
+        text = f"{text} | 配对码 {code.code}（剩 {remaining // 60}:{remaining % 60:02d}）"
+    return text
+
+
+# --------------------------------------------------------------------------- #
+# M2 配对码
+# --------------------------------------------------------------------------- #
+def _pairing_reset_locked() -> None:
+    """换了 worker（新的票管理器）后，旧配对服务引用的票管理器已过期 —— 重建。"""
+    global _pairing
+    _pairing = None
+
+
+def pairing_service(
+    *,
+    platform_token_provider: Optional[Callable[[], str]] = None,
+    tickets=None,
+) -> PairingService:
+    """配对码申领服务（单例）。默认复用 worker 的票管理器，避免两套 refresh 打架。"""
+    global _pairing
+    with _lock:
+        if _pairing is None:
+            provider = platform_token_provider or _platform_token_provider
+            svc_tickets = tickets
+            if svc_tickets is None and _worker is not None and _worker.is_alive():
+                svc_tickets = _worker.tickets
+            _pairing = PairingService(
+                tickets=svc_tickets, platform_token_provider=provider
+            )
+        return _pairing
+
+
+def request_pairing_code(
+    *,
+    platform_token_provider: Optional[Callable[[], str]] = None,
+) -> PairingCode:
+    """现领一个新配对码（每次点击都打中继，不复用旧码）。失败抛 :class:`PairingError`。"""
+    return pairing_service(platform_token_provider=platform_token_provider).request_code()
+
+
+def current_pairing_code(now: Optional[float] = None) -> Optional[PairingCode]:
+    """当前仍未过期的配对码（没有则 ``None``）。"""
+    service = _pairing
+    if service is None:
+        return None
+    return service.current_code(now)
+
+
+# --------------------------------------------------------------------------- #
+# M3 可访问目录
+# --------------------------------------------------------------------------- #
+def allowed_roots() -> list[str]:
+    """当前生效的文件隧道白名单目录（空列表 = 文件隧道禁用）。"""
+    return relay_config.resolve_allowed_roots()
+
+
+def root_store(root: Optional[Any] = None) -> relay_config.RelayRootStore:
+    """托盘「可访问目录…」的读写句柄。"""
+    return relay_config.RelayRootStore(root)

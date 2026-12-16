@@ -31,11 +31,20 @@ from __future__ import annotations
 from collections.abc import Callable
 import logging
 import sys
+import threading
 
 from desktop import APP_NAME
 from desktop.runtime import APP_DIR, EXE_DIR
 
 log = logging.getLogger("dt.tray")
+
+
+def _menu_label(path: str, limit: int = 48) -> str:
+    """托盘菜单里的目录名：太长时保留尾部（盘符/父目录 + 末段最有辨识度）。"""
+    text = str(path)
+    if len(text) <= limit:
+        return text
+    return "…" + text[-(limit - 1):]
 
 # macOS：第二个实例要求托盘把窗口叫回来的分布式通知名（发送端见
 # single_instance._ask_tray_to_show）。
@@ -109,6 +118,12 @@ class SystemTray:
                 APP_NAME,
                 menu=pystray.Menu(
                     pystray.MenuItem("打开", self.show, default=True),
+                    pystray.Menu.SEPARATOR,
+                    # M2：配对码出口（点击现领新码并弹框展示，不能只打日志）
+                    pystray.MenuItem("配对手机…", self._pair_phone),
+                    pystray.MenuItem("重新申领配对码", self._pair_phone_renew),
+                    # M3：文件隧道可访问目录（动态子菜单：勾选态每次打开时现读配置）
+                    pystray.MenuItem("可访问目录…", pystray.Menu(self._roots_menu)),
                     pystray.Menu.SEPARATOR,
                     pystray.MenuItem("退出", self.quit),
                 ),
@@ -191,6 +206,154 @@ class SystemTray:
                     icon.stop()
             except Exception:  # noqa: BLE001
                 log.exception("could not stop system tray")
+
+    # -- 手机遥控：M2 配对码 ---------------------------------------------- #
+    def _pair_phone(self) -> None:
+        self._pair_phone_flow("配对手机", "配对码（6 位数字）：")
+
+    def _pair_phone_renew(self) -> None:
+        self._pair_phone_flow("重新申领配对码", "新的配对码（6 位数字）：")
+
+    def _pair_phone_flow(self, title: str, lead: str) -> None:
+        """菜单回调只起线程：申领要联网（5xx 还会退避 1+3+9s），弹框是模态，
+        都不能卡住托盘消息循环。"""
+        threading.Thread(
+            target=self._pair_phone_worker,
+            args=(title, lead),
+            daemon=True,
+            name="dt-pairing",
+        ).start()
+
+    def _pair_phone_worker(self, title: str, lead: str) -> None:
+        from desktop import dialogs
+        from desktop import relay as relay_agent
+
+        try:
+            code = relay_agent.request_pairing_code()
+        except Exception as exc:  # noqa: BLE001  失败要让人看见（不能只打日志）
+            log.warning("申领配对码失败：%s: %s", type(exc).__name__, exc)
+            dialogs.message_box(
+                APP_NAME,
+                f"申领配对码失败：\n{exc}\n\n"
+                "请确认已登录账号、网络可用后再点一次「重新申领配对码」。",
+                0x30,  # MB_ICONWARNING
+            )
+            return
+
+        remaining = max(1, int(code.remaining()))
+        minutes, seconds = divmod(remaining, 60)
+        log.info(
+            "托盘已展示配对码 device=%s 剩余 %ds",
+            code.device_id or "-",
+            remaining,
+        )
+        text = (
+            f"{lead}\n\n"
+            f"        {code.code}\n\n"
+            f"倒计时：约 {minutes} 分 {seconds:02d} 秒后失效（到期自动关闭）\n"
+            "在手机端「配对这台电脑」里输入这 6 位数字即可。\n"
+            "如已过期，请在托盘菜单点「重新申领配对码」。"
+        )
+        # 超时即倒计时归零：对话框自动关闭
+        dialogs.message_box(title, text, 0x40, timeout_ms=remaining * 1000)
+
+    # -- 手机遥控：M3 可访问目录 ------------------------------------------ #
+    def _roots_menu(self):
+        """「可访问目录…」子菜单（生成器，pystray 每次展开时调用）。"""
+        import pystray
+        from desktop import relay as relay_agent
+
+        store = relay_agent.root_store()
+        if store.env_override():
+            yield pystray.MenuItem(
+                "由环境变量 RELAY_ALLOWED_ROOTS 接管", None, enabled=False
+            )
+            for path in relay_agent.allowed_roots():
+                yield pystray.MenuItem(_menu_label(path), None, checked=lambda _item: True)
+            return
+
+        entries = store.known()
+        for path, _enabled in entries:
+            yield pystray.MenuItem(
+                _menu_label(path),
+                self._make_root_toggle(path),
+                checked=self._make_root_checked(path),
+            )
+        if entries:
+            yield pystray.Menu.SEPARATOR
+        yield pystray.MenuItem("添加目录…", self._add_root)
+
+    def _make_root_toggle(self, path: str) -> Callable:
+        def _toggle(icon=None, item=None) -> None:
+            self._toggle_root(path)
+
+        return _toggle
+
+    def _make_root_checked(self, path: str) -> Callable:
+        def _checked(item=None) -> bool:
+            from desktop import relay as relay_agent
+
+            try:
+                return relay_agent.root_store().is_enabled(path)
+            except Exception:  # noqa: BLE001
+                return False
+
+        return _checked
+
+    def _toggle_root(self, path: str) -> None:
+        """勾选/取消勾选：写回 relay_config.json（不删条目），立即生效。"""
+        from desktop import relay as relay_agent
+
+        store = relay_agent.root_store()
+        if store.env_override():
+            log.info("可访问目录由环境变量接管，托盘勾选不改盘：%s", path)
+            return
+        try:
+            new_state = not store.is_enabled(path)
+            store.set_enabled(path, new_state)
+        except Exception:  # noqa: BLE001
+            log.exception("写可访问目录配置失败：%s", path)
+            return
+        log.info(
+            "可访问目录已%s：%s（当前生效：%s）",
+            "启用" if new_state else "停用",
+            path,
+            relay_agent.allowed_roots(),
+        )
+
+    def _add_root(self, icon=None, item=None) -> None:
+        threading.Thread(
+            target=self._add_root_worker, daemon=True, name="dt-add-root"
+        ).start()
+
+    def _add_root_worker(self) -> None:
+        from desktop import dialogs
+        from desktop import relay as relay_agent
+
+        store = relay_agent.root_store()
+        if store.env_override():
+            dialogs.message_box(
+                APP_NAME,
+                "当前由环境变量 RELAY_ALLOWED_ROOTS 指定可访问目录，"
+                "托盘的修改不会生效。请改环境变量后重启。",
+                0x30,
+            )
+            return
+        chosen = dialogs.choose_folder("选择要开放给手机访问的目录")
+        if not chosen:
+            return
+        try:
+            added = store.add(chosen)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("保存可访问目录失败：%s", chosen)
+            dialogs.message_box(APP_NAME, f"保存可访问目录失败：\n{exc}", 0x10)
+            return
+        log.info(
+            "可访问目录%s：%s（当前生效：%s）",
+            "已添加" if added else "已存在（已启用）",
+            chosen,
+            relay_agent.allowed_roots(),
+        )
 
     # -- macOS only ------------------------------------------------------ #
     def _install_mac_hooks(self) -> None:

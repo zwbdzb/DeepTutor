@@ -1,0 +1,304 @@
+"""配对码申领（M2 · PC 侧唯一的动作）：``POST {relay_http_base}/relay/pairing``。
+
+中继要求调用方是 **desktop 身份** 的票（``PairingRoutes.issue`` 校验
+``ConnectionRole.DESKTOP``），返回 6 位数字码、300 秒有效，**明文只在这个响应里
+出现一次**（库里只存 SHA-256）。所以桌面端每次点「配对手机…」都要现领新码，
+不能缓存复用旧码。
+
+三处容易踩的坑，都写在这里免得下一个人重踩：
+
+1. **地址**必须走 ``resolve_device_relay_http()``（与 WS 同源同 host），
+   **不能**用 LLM 网关那条 ``normalize_relay()`` —— 那条链会补 ``/v1``，
+   打出去就是 ``POST /v1/relay/pairing`` 404。
+2. **请求体字段名一个字母都不能错**：``{"name": ..., "platform": ...}``。
+   这两个字段就是 M2 的"设备列表"数据源：中继靠它们把设备登记进
+   ``relay_device``，手机 ``GET /relay/devices`` 才看得到这台电脑。
+   ``platform`` 只认小写 ``windows`` / ``macos`` / ``linux``，认不出给 ``unknown``。
+3. **``name`` 进日志前必须清掉 CR/LF/控制字符**（日志注入：一条 INFO 被拆成两行，
+   伪造出第二条看起来合法的日志）。发给中继的原值**可以保留**——它入库，不写我们的
+   日志。清洗只发生在日志侧（:func:`sanitize_for_log`）。
+
+失败策略（prompt §1.1）：
+* ``401``（票无效/过期）→ 标失效、换票、**重试一次**；再来 401 就放弃（等用户重新登录）；
+* ``403``（票不是 desktop 角色 / 配对已吊销）→ 打 ERROR 并放弃，**不重试**；
+* ``5xx`` / 网络错误 → 退避重试 3 次（1s / 3s / 9s）后放弃。
+"""
+from __future__ import annotations
+
+import logging
+import socket
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any, Callable, Optional
+
+from . import config as relay_config
+from .tickets import (
+    RelayAuthRequired,
+    RelayTicketError,
+    RelayTicketManager,
+    post_json as _base_post_json,
+)
+
+log = logging.getLogger("dt.relay.pairing")
+
+# 与中继表列宽对齐（relay_device.name VARCHAR(128) / platform VARCHAR(32)）
+NAME_MAX = 128
+PLATFORM_MAX = 32
+# 首次 + 3 次重试；退避 1s / 3s / 9s
+MAX_ATTEMPTS = 4
+RETRY_DELAYS = (1.0, 3.0, 9.0)
+# 有重试价值的 HTTP 状态：限流与 5xx（403/400 这类"这组参数不被接受"重试一万次也一样）
+_RETRYABLE_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504})
+_MAX_RESPONSE_BYTES = 16 * 1024
+
+
+def detect_platform(sys_name: Optional[str] = None) -> str:
+    """把 ``sys.platform`` 归一成中继认的三个小写短串之一；认不出返回 ``unknown``。"""
+    key = str(sys_name if sys_name is not None else sys.platform).lower()
+    if key.startswith("win"):
+        return "windows"
+    if key.startswith("darwin") or key.startswith("mac"):
+        return "macos"
+    if key.startswith("linux"):
+        return "linux"
+    return "unknown"
+
+
+def machine_name() -> str:
+    """本机展示名：``socket.gethostname()``，截断到 128 字符。"""
+    try:
+        raw = socket.gethostname() or ""
+    except OSError:
+        return ""
+    return raw[:NAME_MAX]
+
+
+def sanitize_for_log(value: Any, limit: int = 128) -> str:
+    """把任意值压成**单行**且不含控制字符的文本（只用于日志，不用于发给中继的原值）。
+
+    ``\\r`` / ``\\n`` / 其它 C0 控制字符与 DEL 一律替换成空格：否则一条 INFO 会被
+    拆成多行，攻击者（或一台机器名被改过的电脑）可以伪造出第二条日志。
+    """
+    text = str(value if value is not None else "")
+    out: list[str] = []
+    for ch in text:
+        code = ord(ch)
+        if ch in "\r\n" or code < 0x20 or code == 0x7F:
+            out.append(" ")
+        else:
+            out.append(ch)
+    cleaned = "".join(out).strip()
+    if limit > 0 and len(cleaned) > limit:
+        cleaned = cleaned[: max(0, limit - 1)] + "…"
+    return cleaned
+
+
+@dataclass(frozen=True)
+class PairingCode:
+    """一次申领的结果。``issued_at`` 是 **epoch 秒**（本地时钟）。"""
+
+    code: str
+    expires_in: int = 300
+    device_id: str = ""
+    issued_at: float = 0.0
+
+    def remaining(self, now: Optional[float] = None) -> int:
+        """剩余有效期（秒，向下取整到 0）。"""
+        current = time.time() if now is None else now
+        return max(0, int(round(self.issued_at + self.expires_in - current)))
+
+    def expired(self, now: Optional[float] = None) -> bool:
+        return self.remaining(now) <= 0
+
+    def redacted(self) -> str:
+        """日志用表示（**不含码**：本地日志也会被用户发进工单）。"""
+        return f"device={self.device_id or '-'} expires_in={self.expires_in}s"
+
+
+class PairingError(RuntimeError):
+    """申领配对码失败。``retryable`` 表示"等一会儿可能就好了"。"""
+
+    def __init__(
+        self, message: str, *, status: int = 0, code: str = "", retryable: bool = False
+    ) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.retryable = retryable
+
+
+class PairingAuthError(PairingError):
+    """票不够用：没有平台登录态 / 401 / 403 —— 重试无意义，等用户处理。"""
+
+
+def post_pairing(
+    url: str, access_token: str, payload: dict[str, Any], timeout: float
+) -> tuple[int, dict[str, Any]]:
+    """带桌面 access 票 POST ``/relay/pairing``（实现复用 tickets.post_json）。"""
+    return _base_post_json(
+        url, payload, timeout, headers={"Authorization": f"Bearer {access_token}"}
+    )
+
+
+class PairingService:
+    """申领配对码 + 记住最近一次（供 :meth:`current_code` 查询，不缓存复用）。"""
+
+    def __init__(
+        self,
+        tickets: Optional[RelayTicketManager] = None,
+        *,
+        http_base_provider: Callable[[], str] = relay_config.resolve_device_relay_http,
+        platform_token_provider: Optional[Callable[[], str]] = None,
+        post: Optional[
+            Callable[[str, str, dict[str, Any], float], tuple[int, dict[str, Any]]]
+        ] = None,
+        name_provider: Callable[[], str] = machine_name,
+        platform_provider: Callable[[], str] = detect_platform,
+        clock: Callable[[], float] = time.time,
+        sleep: Callable[[float], None] = time.sleep,
+        timeout: Optional[float] = None,
+        on_issued: Optional[Callable[[PairingCode], None]] = None,
+    ) -> None:
+        self._tickets = tickets or RelayTicketManager(
+            platform_token_provider=platform_token_provider
+        )
+        self._http_base = http_base_provider
+        self._post = post or post_pairing
+        self._name = name_provider
+        self._platform = platform_provider
+        self._clock = clock
+        self._sleep = sleep
+        self._timeout = relay_config.TICKET_TIMEOUT if timeout is None else timeout
+        self._on_issued = on_issued
+        self._lock = threading.Lock()
+        self._last: Optional[PairingCode] = None
+
+    # -- 对外 -------------------------------------------------------------- #
+    @property
+    def tickets(self) -> RelayTicketManager:
+        return self._tickets
+
+    def last_code(self) -> Optional[PairingCode]:
+        with self._lock:
+            return self._last
+
+    def current_code(self, now: Optional[float] = None) -> Optional[PairingCode]:
+        """最近一次**仍未过期**的码（没有/已过期返回 ``None``）。"""
+        code = self.last_code()
+        current = self._clock() if now is None else now
+        if code is None or code.expired(current):
+            return None
+        return code
+
+    def request_code(self) -> PairingCode:
+        """现领一个新码（每次都打一次中继，不复用旧码）。"""
+        http_base = (self._http_base() or "").rstrip("/")
+        if not http_base:
+            raise PairingError(
+                "device_relay_base 未配置（设 %s 或 endpoints.json 的 %s）"
+                % (relay_config.DEVICE_RELAY_ENV, relay_config.DEVICE_RELAY_KEY),
+                code="device_relay_unset",
+            )
+        url = f"{http_base}/relay/pairing"
+        name = str(self._name() or "")
+        platform = str(self._platform() or "unknown")
+        body = {"name": name[:NAME_MAX], "platform": platform[:PLATFORM_MAX]}
+
+        auth_retried = False
+        attempt = 0
+        while True:
+            try:
+                ticket = self._tickets.ensure_fresh()
+            except RelayAuthRequired as exc:
+                raise PairingAuthError(
+                    f"没有可用的平台登录态：{exc}", code=exc.code or "auth_required"
+                ) from exc
+            except RelayTicketError as exc:
+                raise PairingError(
+                    f"换票失败：{exc}", status=exc.status, code=exc.code, retryable=exc.retryable
+                ) from exc
+
+            network_error = ""
+            try:
+                status, data = self._post(url, ticket.access_token, body, self._timeout)
+            except Exception as exc:  # noqa: BLE001  URLError/OSError/Timeout/ssl 一律按网络错
+                status, data, network_error = 0, {}, f"{type(exc).__name__}: {exc}"
+
+            if status == 200:
+                code = str(data.get("code") or "").strip()
+                if not code:
+                    raise PairingError(
+                        "配对码响应缺少 code", status=200, code="malformed_response"
+                    )
+                try:
+                    expires_in = int(data.get("expires_in") or 0)
+                except (TypeError, ValueError):
+                    expires_in = 0
+                device_id = str(data.get("device_id") or ticket.device_id or "")
+                result = PairingCode(
+                    code=code,
+                    expires_in=expires_in,
+                    device_id=device_id,
+                    issued_at=self._clock(),
+                )
+                with self._lock:
+                    self._last = result
+                # 码可以进本地日志（300 秒就失效，且这是桌面本机日志）；
+                # name / platform / device 一律先清洗成单行再打。
+                log.info(
+                    "已申领配对码 code=%s expires_in=%ss device=%s name=%s platform=%s",
+                    sanitize_for_log(code, 16),
+                    expires_in,
+                    sanitize_for_log(device_id, 64),
+                    sanitize_for_log(name, NAME_MAX),
+                    sanitize_for_log(platform, PLATFORM_MAX),
+                )
+                if self._on_issued is not None:
+                    try:
+                        self._on_issued(result)
+                    except Exception:  # noqa: BLE001  回调失败不影响申领结果
+                        log.debug("on_issued 回调异常（忽略）", exc_info=True)
+                return result
+
+            if status == 401 and not auth_retried:
+                # 票可能刚好过期 / 被撤销：标失效，下一轮 ensure_fresh 会换新票，再试一次
+                auth_retried = True
+                self._tickets.invalidate_access()
+                log.info("配对码申领被 401 拒绝，重新换票后重试一次")
+                continue
+
+            if status in (401, 403):
+                if status == 401:
+                    log.error("配对码申领被拒（HTTP 401）：票无效或被撤销（已重试过一次）")
+                    raise PairingAuthError(
+                        "配对码申领被拒：HTTP 401（票无效）", status=401, code="unauthorized"
+                    )
+                log.error(
+                    "配对码申领被拒（HTTP 403）：票不是 desktop 角色或配对已吊销，放弃"
+                )
+                raise PairingAuthError(
+                    "配对码申领被拒：HTTP 403（无 desktop 角色/已吊销）",
+                    status=403,
+                    code="forbidden",
+                )
+
+            retryable = bool(network_error) or status in _RETRYABLE_STATUS or status >= 500
+            attempt += 1
+            if retryable and attempt < MAX_ATTEMPTS:
+                delay = RETRY_DELAYS[min(attempt - 1, len(RETRY_DELAYS) - 1)]
+                log.warning(
+                    "配对码申领失败（%s），%.0fs 后重试（第 %d/%d 次）",
+                    network_error or f"HTTP {status}",
+                    delay,
+                    attempt,
+                    MAX_ATTEMPTS - 1,
+                )
+                self._sleep(delay)
+                continue
+
+            detail = network_error or f"HTTP {status}"
+            raise PairingError(
+                f"配对码申领失败：{detail}", status=status, retryable=retryable
+            )

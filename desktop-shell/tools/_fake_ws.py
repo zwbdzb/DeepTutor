@@ -126,10 +126,14 @@ class FakeWSServer:
         *,
         on_open: Optional[Callable[[WSConn], None]] = None,
         subprotocol: str = "relay.v1",
+        handshake_reject: Optional[tuple[int, dict[str, str]]] = None,
     ) -> None:
         self._on_text = on_text
         self._on_open = on_open
         self._subprotocol = subprotocol
+        # (http_status, extra_headers)：模拟中继 HandshakeGuardFilter 在握手期拒绝
+        # （429 + X-Relay-Close-Code: 1013 + Retry-After / 400 + X-Relay-Close-Code: 4008）
+        self.handshake_reject = handshake_reject
         self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._listener.bind(("127.0.0.1", 0))
@@ -193,6 +197,22 @@ class FakeWSServer:
                     headers[name.strip().lower()] = value.strip()
             self.handshake_headers.append(headers)
             self.request_targets.append(target)
+
+            reject = self.handshake_reject
+            if reject is not None:
+                status, extra = reject
+                reasons = {400: "Bad Request", 401: "Unauthorized", 403: "Forbidden",
+                           429: "Too Many Requests", 503: "Service Unavailable"}
+                out = [
+                    f"HTTP/1.1 {int(status)} {reasons.get(int(status), 'Error')}",
+                    "Content-Length: 0",
+                    "Connection: close",
+                ]
+                for name, value in (extra or {}).items():
+                    out.append(f"{name}: {value}")
+                sock.sendall(("\r\n".join(out) + "\r\n\r\n").encode("latin-1"))
+                sock.close()
+                return
 
             key = headers.get("sec-websocket-key", "")
             accept = _accept_key(key)

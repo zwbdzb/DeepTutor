@@ -68,13 +68,24 @@ def _no_proxy_opener():
 
 
 def post_json(
-    url: str, payload: dict[str, Any], timeout: float = relay_config.TICKET_TIMEOUT
+    url: str,
+    payload: dict[str, Any],
+    timeout: float = relay_config.TICKET_TIMEOUT,
+    *,
+    headers: Optional[dict[str, str]] = None,
 ) -> tuple[int, dict[str, Any]]:
-    """POST JSON，返回 ``(status, body)``。HTTP 错误码也当"有响应"返回，不抛。"""
+    """POST JSON，返回 ``(status, body)``。HTTP 错误码也当"有响应"返回，不抛。
+
+    ``headers`` 是给配对码申领用的附加头（``Authorization: Bearer <access>``）；
+    换票本身不带（身份在 body 的 grant_type 里）。
+    """
+    request_headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if headers:
+        request_headers.update(headers)
     request = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        headers=request_headers,
         method="POST",
     )
     opener = _no_proxy_opener()

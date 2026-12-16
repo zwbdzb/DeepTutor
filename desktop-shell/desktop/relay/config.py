@@ -18,7 +18,11 @@
 """
 from __future__ import annotations
 
-from typing import Optional
+import json
+import logging
+import os
+from pathlib import Path
+from typing import Any, Optional
 
 from ..auth.config import (  # noqa: F401  转出给 relay 包内其他模块
     DEVICE_RELAY_ENV,
@@ -27,6 +31,8 @@ from ..auth.config import (  # noqa: F401  转出给 relay 包内其他模块
     resolve_device_relay,
     resolve_device_relay_http,
 )
+
+log = logging.getLogger("dt.relay.config")
 
 # --------------------------------------------------------------------------- #
 # 代理策略：两条路必须一致
@@ -108,3 +114,186 @@ def describe_device_relay(root: Optional[object] = None) -> str:
     if not ws_base:
         return f"未配置（{DEVICE_RELAY_ENV} / endpoints.json:{DEVICE_RELAY_KEY}）"
     return f"{ws_base}（proxy={USE_SYSTEM_PROXY}）"
+
+
+# --------------------------------------------------------------------------- #
+# 文件隧道：可访问目录白名单（M3）
+# --------------------------------------------------------------------------- #
+# 优先级（高 → 低）：
+#
+#   1. 环境变量 ``RELAY_ALLOWED_ROOTS``（多个用 ``os.pathsep`` 分隔：Windows 是 ``;``）
+#   2. ``<ROOT>/relay_config.json``：``roots``（[{"path","enabled"}]，托盘勾选写这里）
+#      或直接手写的 ``allowed_roots`` 字符串列表（全部视为启用）
+#   3. **空 —— 文件隧道整体禁用**
+#
+# 第 3 条是安全红线：空列表时**绝不能**回落到"整个用户目录"或"整个磁盘"。
+# 白名单是用户显式授予的目录；没授权就是没有。
+ROOTS_ENV = "RELAY_ALLOWED_ROOTS"
+RELAY_CONFIG_FILE = "relay_config.json"
+_ROOTS_KEY = "roots"
+_LEGACY_ROOTS_KEY = "allowed_roots"
+
+
+def relay_config_path(root: Optional[object] = None) -> Path:
+    """``<ROOT>/relay_config.json`` 的路径（``root`` 仅测试注入）。"""
+    if root is not None:
+        base = Path(root)  # type: ignore[arg-type]
+    else:
+        from .. import runtime as rt
+
+        base = rt.ROOT
+    return base / RELAY_CONFIG_FILE
+
+
+def _read_roots_config(root: Optional[object] = None) -> dict[str, Any]:
+    path = relay_config_path(root)
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        log.warning("relay_config.json 解析失败，按未配置处理：%s", exc)
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _clean_roots(values: Any) -> list[str]:
+    """去空白、去重（按 normcase+abspath 比），保持原顺序。"""
+    out: list[str] = []
+    seen: set[str] = set()
+    if not isinstance(values, (list, tuple)):
+        return out
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        text = value.strip()
+        if not text:
+            continue
+        try:
+            key = os.path.normcase(os.path.abspath(text))
+        except (OSError, ValueError):
+            key = text
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(text)
+    return out
+
+
+def env_allowed_roots() -> Optional[list[str]]:
+    """环境变量覆盖值；未设置返回 ``None``（与"设了但是空"区分——空也算覆盖）。"""
+    raw = os.environ.get(ROOTS_ENV)
+    if raw is None:
+        return None
+    return _clean_roots(raw.split(os.pathsep))
+
+
+def resolve_allowed_roots(root: Optional[object] = None) -> list[str]:
+    """当前生效的可访问目录白名单；**空列表 = 文件隧道禁用**。"""
+    env = env_allowed_roots()
+    if env is not None:
+        return env
+    cfg = _read_roots_config(root)
+    entries = cfg.get(_ROOTS_KEY)
+    if isinstance(entries, list):
+        paths: list[str] = []
+        for entry in entries:
+            if isinstance(entry, dict) and isinstance(entry.get("path"), str):
+                if bool(entry.get("enabled", True)):
+                    paths.append(entry["path"])
+        return _clean_roots(paths)
+    legacy = cfg.get(_LEGACY_ROOTS_KEY)
+    if isinstance(legacy, list):
+        return _clean_roots(legacy)
+    return []
+
+
+class RelayRootStore:
+    """托盘「可访问目录…」的读写：候选列表 + 每项启用状态，持久化到 ``relay_config.json``。
+
+    两条约定：
+    * 勾选/取消勾选写 ``enabled``，**不删条目** —— 否则取消勾选后就再也勾不回来（列表里没有它了）。
+    * 环境变量 ``RELAY_ALLOWED_ROOTS`` 生效时托盘只展示、不写盘（环境变量优先级更高，
+      此时写盘会让人以为改了但实际没生效）。
+    """
+
+    def __init__(self, root: Optional[object] = None) -> None:
+        self._root = root
+
+    def env_override(self) -> bool:
+        return env_allowed_roots() is not None
+
+    def _entries(self) -> list[dict[str, Any]]:
+        cfg = _read_roots_config(self._root)
+        entries = cfg.get(_ROOTS_KEY)
+        out: list[dict[str, Any]] = []
+        if isinstance(entries, list):
+            seen: set[str] = set()
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                path = entry.get("path")
+                if not isinstance(path, str) or not path.strip():
+                    continue
+                text = path.strip()
+                key = os.path.normcase(os.path.abspath(text))
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append({"path": text, "enabled": bool(entry.get("enabled", True))})
+            return out
+        legacy = cfg.get(_LEGACY_ROOTS_KEY)
+        if isinstance(legacy, list):
+            for path in _clean_roots(legacy):
+                out.append({"path": path, "enabled": True})
+        return out
+
+    def _save(self, entries: list[dict[str, Any]]) -> None:
+        cfg = _read_roots_config(self._root)
+        cfg[_ROOTS_KEY] = entries
+        cfg.pop(_LEGACY_ROOTS_KEY, None)  # 迁移：统一写新形态
+        path = relay_config_path(self._root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(path)
+
+    def known(self) -> list[tuple[str, bool]]:
+        """全部候选目录及启用状态（含未勾选的）。"""
+        return [(str(e["path"]), bool(e["enabled"])) for e in self._entries()]
+
+    def is_enabled(self, path: str) -> bool:
+        key = os.path.normcase(os.path.abspath(path))
+        for entry in self._entries():
+            if os.path.normcase(os.path.abspath(str(entry["path"]))) == key:
+                return bool(entry["enabled"])
+        return False
+
+    def set_enabled(self, path: str, enabled: bool) -> None:
+        entries = self._entries()
+        key = os.path.normcase(os.path.abspath(path))
+        hit = False
+        for entry in entries:
+            if os.path.normcase(os.path.abspath(str(entry["path"]))) == key:
+                entry["enabled"] = bool(enabled)
+                hit = True
+        if not hit:
+            entries.append({"path": path, "enabled": bool(enabled)})
+        self._save(entries)
+
+    def add(self, path: str) -> bool:
+        """把一个目录加入配置并置为启用；已存在返回 ``False``（但会确保它是启用态）。"""
+        text = (path or "").strip()
+        if not text:
+            return False
+        entries = self._entries()
+        key = os.path.normcase(os.path.abspath(text))
+        for entry in entries:
+            if os.path.normcase(os.path.abspath(str(entry["path"]))) == key:
+                if not entry["enabled"]:
+                    entry["enabled"] = True
+                    self._save(entries)
+                return False
+        entries.append({"path": text, "enabled": True})
+        self._save(entries)
+        return True

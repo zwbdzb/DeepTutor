@@ -27,6 +27,7 @@ from urllib.parse import quote
 
 from . import config as relay_config
 from .bridge import TurnBridge
+from .file_tunnel import FileTunnel
 from .tickets import RelayAuthRequired, RelayTicketError, RelayTicketManager
 
 log = logging.getLogger("dt.relay.connection")
@@ -121,6 +122,48 @@ def _jitter(delay: float) -> float:
 
 
 # --------------------------------------------------------------------------- #
+# 握手失败时的关闭码（X-Relay-Close-Code）
+# --------------------------------------------------------------------------- #
+# 中继 ws/HandshakeGuardFilter.java 在拒绝握手时刻意加了响应头，目的就是让客户端的
+# WS 错误处理能直接按关闭码分档：
+#   * 准入限速超限 ⇒ HTTP 429 + X-Relay-Close-Code: 1013 + Retry-After: 1
+#   * 子协议版本不认识 ⇒ HTTP 400 + X-Relay-Close-Code: 4008
+# 只读 HTTP 状态码的话，4008 是"每 30s 空转一次"的死代码，1013 会走普通退避
+# （1.7x/上限 30s）而不是过载退避（2x/上限 60s）。
+def parse_close_code(value: object) -> Optional[int]:
+    """把 ``X-Relay-Close-Code`` 头值解析成 int；非法/越界返回 ``None``。"""
+    if value is None:
+        return None
+    try:
+        code = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    if code < 1000 or code > 4999:
+        return None
+    return code
+
+
+def close_code_from_headers(headers: object) -> Optional[int]:
+    """从握手失败响应的头里读 ``X-Relay-Close-Code``（拿不到返回 ``None``）。
+
+    ``headers`` 是 ``websockets`` 的 ``Headers``（大小写不敏感），也容忍普通 dict。
+    """
+    if headers is None:
+        return None
+    raw = None
+    try:
+        raw = headers.get("X-Relay-Close-Code")  # type: ignore[union-attr]
+    except Exception:  # noqa: BLE001  没有 .get 的怪对象直接当没有
+        return None
+    if raw is None:
+        try:
+            raw = headers.get("x-relay-close-code")  # type: ignore[union-attr]
+        except Exception:  # noqa: BLE001
+            return None
+    return parse_close_code(raw)
+
+
+# --------------------------------------------------------------------------- #
 # 单次连接
 # --------------------------------------------------------------------------- #
 class RelaySubprotocolError(RuntimeError):
@@ -145,12 +188,15 @@ class RelayConnection:
         tickets: RelayTicketManager,
         base_provider: Callable[[], str] = relay_config.resolve_device_relay,
         on_business_frame: Optional[Callable[[str], None]] = None,
+        on_tunnel_frame: Optional[Callable[[dict], bool]] = None,
         open_timeout: float = relay_config.CONNECT_OPEN_TIMEOUT,
         hello_timeout: float = relay_config.HELLO_TIMEOUT,
     ) -> None:
         self._tickets = tickets
         self._base_provider = base_provider
         self._on_business_frame = on_business_frame or (lambda _raw: None)
+        # relay.http.* 帧（M3 文件隧道）交给它处理；None = 未启用（帧只记日志丢弃）
+        self._on_tunnel_frame = on_tunnel_frame
         # websockets 17.4 的 proxy 只接受 str/True/None；False 会抛 InvalidProxy。
         # 这里统一走 config.proxy_arg()，保证与换票的 opener 同一个策略。
         self._proxy = relay_config.proxy_arg()
@@ -216,7 +262,19 @@ class RelayConnection:
             ws = self._connect(url, ticket.access_token)
         except _HandshakeRejected as exc:
             info.handshake_status = exc.status
-            info.error = f"握手被拒（HTTP {exc.status}）"
+            info.code = exc.close_code
+            if exc.close_code is not None:
+                info.error = (
+                    f"握手被拒（HTTP {exc.status}，X-Relay-Close-Code={exc.close_code}）"
+                )
+                log.warning(
+                    "中继握手被拒：HTTP %s X-Relay-Close-Code=%s → 按关闭码 %s 分档处理",
+                    exc.status,
+                    exc.close_code,
+                    plan_for_close(exc.close_code).value,
+                )
+            else:
+                info.error = f"握手被拒（HTTP {exc.status}）"
             if exc.status in (401, 403):
                 # 票可能刚好过期/被撤销：标失效，下次连接前会重新换票
                 self._tickets.invalidate_access()
@@ -316,8 +374,10 @@ class RelayConnection:
                 # 调大 = 接受中继永远不会发的帧。
             )
         except InvalidStatus as exc:
-            status = int(getattr(getattr(exc, "response", None), "status_code", 0) or 0)
-            raise _HandshakeRejected(status) from exc
+            response = getattr(exc, "response", None)
+            status = int(getattr(response, "status_code", 0) or 0)
+            close_code = close_code_from_headers(getattr(response, "headers", None))
+            raise _HandshakeRejected(status, close_code) from exc
 
     def _await_hello(self, ws, info: CloseInfo) -> bool:
         """等 ``relay.hello``（默认 5s）。期间到达的业务帧照常转发。"""
@@ -385,6 +445,14 @@ class RelayConnection:
                 payload.get("dropped_frames"), payload.get("dropped_bytes"),
             )
             return
+        if frame_type.startswith("relay.http."):
+            # M3 文件隧道：只有这一段前缀投给 FileTunnel；其余 relay.*（hello/error/
+            # slow_consumer/presence）行为不变，仍然只记日志。
+            handler = self._on_tunnel_frame
+            if handler is not None and handler(payload):
+                return
+            log.debug("收到无人处理的文件隧道帧：%s", frame_type)
+            return
         log.debug("收到未处理的中继帧：%s", frame_type)
 
     def _pump_outbox(self, ws) -> None:
@@ -410,9 +478,11 @@ class RelayConnection:
 
 
 class _HandshakeRejected(Exception):
-    def __init__(self, status: int) -> None:
-        super().__init__(f"handshake rejected: HTTP {status}")
+    def __init__(self, status: int, close_code: Optional[int] = None) -> None:
+        super().__init__(f"handshake rejected: HTTP {status} close_code={close_code}")
         self.status = status
+        # 中继在握手失败响应头 X-Relay-Close-Code 里给的语义关闭码（4008 / 1013）
+        self.close_code = close_code
 
 
 # --------------------------------------------------------------------------- #
@@ -445,12 +515,16 @@ class RelayWorker:
         base_provider: Callable[[], str] = relay_config.resolve_device_relay,
         stop_event: Optional[threading.Event] = None,
         loopback_token_provider: Optional[Callable[[], str]] = None,
+        roots_provider: Optional[Callable[[], list[str]]] = None,
     ) -> None:
         self._tickets = tickets or RelayTicketManager(
             platform_token_provider=platform_token_provider
         )
         self._base_provider = base_provider
         self._stop = stop_event or threading.Event()
+        # bridge 用**独立**的停止事件：STOP 分支里只停 bridge/tunnel，不污染 worker 自己的
+        # _stop（否则同一个 worker 对象被复用/测试注入同一个 stop_event 时会立刻退出）。
+        self._bridge_stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.state = RelayWorkerState()
 
@@ -458,11 +532,19 @@ class RelayWorker:
             tickets=self._tickets,
             base_provider=base_provider,
             on_business_frame=self._on_relay_frame,
+            on_tunnel_frame=self._on_tunnel_frame,
+        )
+        # M3 文件隧道：复用同一条 /ws/device 连接与同一份票管理器（同一份单飞闸门）
+        self._tunnel = FileTunnel(
+            send_to_relay=self._connection.send_frame,
+            tickets=self._tickets,
+            roots_provider=roots_provider,
+            stop_event=self._stop,
         )
         self._bridge = TurnBridge(
             port_provider=port_provider,
             send_to_relay=self._connection.send_frame,
-            stop_event=self._stop,
+            stop_event=self._bridge_stop,
             token_provider=loopback_token_provider,
         )
 
@@ -485,21 +567,45 @@ class RelayWorker:
 
     def stop(self, timeout: float = 3.0) -> None:
         self._stop.set()
+        try:
+            self._tunnel.stop(timeout=1.0)
+        except Exception:  # noqa: BLE001  退出路径不许抛
+            log.debug("停止文件隧道异常（忽略）", exc_info=True)
         self._connection.stop()
         self._bridge.stop()
         thread = self._thread
         if thread is not None:
             thread.join(timeout=timeout)
 
+    def is_alive(self) -> bool:
+        """后端线程还活着吗 —— ``start_worker`` 靠它识别"已 STOP 的死 worker"并重建。
+        收到 4001/4003/4029/4008 后线程会 return，此时入口若只管 ``_worker is not None``
+        就会永远返回这个死对象（遥控永久不可用，只能重启 App）。"""
+        thread = self._thread
+        return thread is not None and thread.is_alive()
+
     @property
     def pod(self) -> str:
         return self._connection.pod
+
+    @property
+    def tickets(self) -> RelayTicketManager:
+        """与连接/文件隧道共用的票管理器（配对码申领也复用它，保持单飞换票）。"""
+        return self._tickets
+
+    @property
+    def tunnel(self) -> FileTunnel:
+        return self._tunnel
 
     # -- 内部 -------------------------------------------------------------- #
     def _on_relay_frame(self, raw: str) -> None:
         """中继 → 本机 /ws。业务帧原样交给 bridge（它只补/校验 protocol_version）。"""
         if not self._bridge.offer(raw):
             log.debug("本机后端未就绪，丢弃一帧（手机重连后会按 after_seq 重放）")
+
+    def _on_tunnel_frame(self, payload: dict) -> bool:
+        """``relay.http.*`` 帧交给文件隧道（非阻塞：只入队/改状态，不在读循环里做 IO）。"""
+        return self._tunnel.handle_frame(payload)
 
     def _run(self) -> None:
         delay = relay_config.BACKOFF_START
@@ -525,6 +631,19 @@ class RelayWorker:
             if action is CloseAction.STOP:
                 self.state.stopped_reason = info.summary()
                 log.warning("中继连接结束且不重连：%s", info.summary())
+                if info.code == 4003:
+                    # 配对已失效：scopes 回落缓存必须清掉，否则重新配对后仍用旧授权
+                    self._tunnel.invalidate_auth()
+                    log.info("配对已失效（4003）：已清空 scopes 缓存，等待重新配对")
+                # 连接已结束且不再重连：在途文件流与本地桥接一起收尾，别留悬空线程/句柄
+                try:
+                    self._tunnel.stop(timeout=1.0)
+                except Exception:  # noqa: BLE001  收尾路径不许抛
+                    log.debug("停止文件隧道异常（忽略）", exc_info=True)
+                try:
+                    self._bridge.stop()
+                except Exception:  # noqa: BLE001
+                    log.debug("停止桥接异常（忽略）", exc_info=True)
                 return
 
             if action is CloseAction.RECONNECT_NOW:

@@ -62,6 +62,9 @@ a = Analysis(
         # 手机遥控中继的 WS 客户端（与 Windows spec 同步：漏了它只有 Windows 能跑）。
         "websockets",
         "websockets.sync.client",
+        # 手机遥控 M2/M3：配对码申领 + 文件隧道接收端（与 Windows spec 同步，prompt §0 要求）。
+        "desktop.relay.pairing",
+        "desktop.relay.file_tunnel",
     ],
     hookspath=[],
     runtime_hooks=[],
