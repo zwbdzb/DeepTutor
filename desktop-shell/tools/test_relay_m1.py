@@ -1,0 +1,401 @@
+# -*- coding: utf-8 -*-
+"""手机遥控 M1 · 桌面侧单元/契约测试。
+
+运行：
+    desktop-shell/.venv/Scripts/python.exe tools/test_relay_m1.py
+
+覆盖 prompt-pc.md §7 的 2~5 条（第 1 条是 import 探针，第 6/7 条属打包与端到端）：
+    2. 两次并发 ensure_fresh 只发出 1 个 refresh 请求
+    3. normalize_relay 调用次数 == 0（设备中继与 LLM 网关两条解析链不串）
+    4. subscribe_turn{after_seq:5} 的第一个回包 seq == 6（after_seq 是 exclusive）
+    5. close code 分档：1001 立刻重连；1013 退避且拉长；4029/4001/4003/1008 不重连
+
+不用 pytest：这个仓库的 desktop-shell 侧只有 ``tools/test_*.py`` 脚本式测试，
+且 shell 的 venv 刻意不装 pytest（依赖面越小，打包越稳）。
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import traceback
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tools"))  # _fake_ws.py（测试辅助，不是产品代码）
+
+from desktop.auth import config as auth_config  # noqa: E402
+from desktop.relay import config as relay_config  # noqa: E402
+from desktop.relay.bridge import (  # noqa: E402
+    AFTER_SEQ_EXCLUSIVE,
+    TurnBridge,
+    prepare_for_backend,
+)
+from desktop.relay.connection import (  # noqa: E402
+    CloseAction,
+    next_backoff,
+    plan_for_close,
+)
+from desktop.relay.credentials import RelayCredentialStore, RelayTicket  # noqa: E402
+from desktop.relay.tickets import RelayAuthRequired, RelayTicketManager  # noqa: E402
+
+# contract/stream-event.desktop.json 的原文（逐字拷贝，seq 特意是 6）。
+# 若设置 TB_CONTRACT_DIR 指向交付目录的 contract/，会额外做一次"与权威样例逐字段一致"的校验，
+# 防止这份内联副本悄悄漂移。
+_CONTRACT_STREAM_EVENT = {
+    "type": "content",
+    "source": "assistant",
+    "stage": "answer",
+    "content": "最后一行是 2026-01-05 08:14:02 的 connection reset by peer。",
+    "metadata": {},
+    "session_id": "s_3b8d1f",
+    "turn_id": "t_5c2a90",
+    "seq": 6,
+    "timestamp": 1767579244.812,
+    "protocol_version": "2.0",
+}
+
+
+# --------------------------------------------------------------------------- #
+# 2. 单飞：并发 ensure_fresh 只发一个 refresh 请求
+# --------------------------------------------------------------------------- #
+def test_single_flight_refresh() -> None:
+    calls: list[tuple[str, dict]] = []
+    lock = threading.Lock()
+
+    def fake_post(url: str, body: dict, timeout: float):
+        with lock:
+            calls.append((url, dict(body)))
+        time.sleep(0.25)  # 留出窗口，让第二个线程一定撞进来
+        return 200, {
+            "access_token": "relay-access-1",
+            "token_type": "Bearer",
+            "expires_in": 3600,
+            "refresh_token": "relay-refresh-1",
+            "refresh_expires_in": 90 * 86400,
+            "device_id": body["device_id"],  # 中继只是回显请求体里的 device_id
+            "role": "desktop",
+            "account_id": "acct-1",
+        }
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = RelayCredentialStore(Path(tmp))
+        mgr = RelayTicketManager(
+            store,
+            http_base_provider=lambda: "https://relay.test",
+            platform_token_provider=lambda: "platform-token-1",
+            post=fake_post,
+        )
+        results: list[RelayTicket] = []
+        errors: list[BaseException] = []
+
+        def worker() -> None:
+            try:
+                results.append(mgr.ensure_fresh())
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+
+        assert not errors, f"ensure_fresh 抛异常：{errors!r}"
+        assert len(calls) == 1, f"期望只发 1 个换票请求，实际 {len(calls)}"
+        url, body = calls[0]
+        assert url == "https://relay.test/relay/token", url
+        assert body["grant_type"] == "platform", body
+        assert body["role"] == "desktop" and body["device_id"], body
+        assert len(results) == 2 and {t.access_token for t in results} == {"relay-access-1"}
+        # 票写盘了，且 device_id 稳定（同一个 store 再读一次还是它）
+        assert store.load() is not None
+        assert store.device_id() == body["device_id"], "device_id 必须稳定持久化"
+
+
+def test_refresh_body_carries_device_and_role() -> None:
+    """refresh 必须同时带 refresh_token + device_id + role（否则中继 403，故意的）。"""
+    calls: list[dict] = []
+
+    def fake_post(url: str, body: dict, timeout: float):
+        calls.append(dict(body))
+        if body["grant_type"] == "refresh":
+            return 200, {
+                "access_token": "relay-access-2",
+                "expires_in": 3600,
+                "refresh_token": "relay-refresh-2",
+                "refresh_expires_in": 86400,
+                "device_id": body["device_id"],
+                "role": "desktop",
+                "account_id": "acct-1",
+            }
+        return 200, {
+            "access_token": "relay-access-1",
+            "expires_in": 0,  # 立刻过期 ⇒ 逼出下一次 refresh
+            "refresh_token": "relay-refresh-1",
+            "refresh_expires_in": 86400,
+            "device_id": body["device_id"],
+            "role": "desktop",
+            "account_id": "acct-1",
+        }
+
+    with tempfile.TemporaryDirectory() as tmp:
+        mgr = RelayTicketManager(
+            RelayCredentialStore(Path(tmp)),
+            http_base_provider=lambda: "https://relay.test",
+            platform_token_provider=lambda: "platform-token-1",
+            post=fake_post,
+        )
+        mgr.ensure_fresh()
+        mgr.ensure_fresh()
+    assert [c["grant_type"] for c in calls] == ["platform", "refresh"], calls
+    assert calls[1]["refresh_token"] == "relay-refresh-1", calls[1]
+    assert calls[1]["device_id"] and calls[1]["role"] == "desktop", calls[1]
+
+
+def test_missing_platform_token_raises_auth_required() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        mgr = RelayTicketManager(
+            RelayCredentialStore(Path(tmp)),
+            http_base_provider=lambda: "https://relay.test",
+            platform_token_provider=lambda: "",
+            post=lambda *a, **k: (200, {}),
+        )
+        try:
+            mgr.ensure_fresh()
+        except RelayAuthRequired:
+            pass
+        else:
+            raise AssertionError("没有平台登录态时必须抛 RelayAuthRequired（等用户登录，不能重试风暴）")
+
+
+# --------------------------------------------------------------------------- #
+# 3. 命名隔离：normalize_relay 调用次数 == 0
+# --------------------------------------------------------------------------- #
+def test_normalize_relay_never_called() -> None:
+    calls = {"n": 0}
+    original = auth_config.normalize_relay
+
+    def counting(value: str) -> str:
+        calls["n"] += 1
+        return original(value)
+
+    auth_config.normalize_relay = counting  # type: ignore[assignment]
+    try:
+        # 各种写法都必须由设备中继自己的解析链处理
+        for raw, expected in (
+            ("relay.example.com", "wss://relay.example.com"),
+            ("https://relay.example.com", "wss://relay.example.com"),
+            ("wss://relay.example.com/ws/device", "wss://relay.example.com"),
+            ("http://127.0.0.1:8080", "ws://127.0.0.1:8080"),
+            ("ws://127.0.0.1:8080/", "ws://127.0.0.1:8080"),
+        ):
+            os.environ[auth_config.DEVICE_RELAY_ENV] = raw
+            got = relay_config.resolve_device_relay()
+            assert got == expected, f"{raw!r} -> {got!r}，期望 {expected!r}"
+            http_base = relay_config.resolve_device_relay_http()
+            assert http_base.startswith(("https://", "http://")), http_base
+            assert "/v1" not in got and "/v1" not in http_base, "设备中继地址绝不能被补 /v1"
+
+        # endpoints.json 的独立键也要能生效（且不污染 endpoints() 的返回）
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "endpoints.json").write_text(
+                json.dumps(
+                    {
+                        "device_relay_base": "https://relay.file",
+                        "relay_base": "http://127.0.0.1:3000/v1",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            os.environ.pop(auth_config.DEVICE_RELAY_ENV, None)
+            assert auth_config.resolve_device_relay(Path(tmp)) == "wss://relay.file"
+            assert "device_relay_base" not in auth_config.endpoints(Path(tmp)), (
+                "device_relay_base 不能进 LLM 网关那条解析链"
+            )
+    finally:
+        auth_config.normalize_relay = original  # type: ignore[assignment]
+        os.environ.pop(auth_config.DEVICE_RELAY_ENV, None)
+
+    assert calls["n"] == 0, f"normalize_relay 被调用了 {calls['n']} 次（必须为 0：两条链不能串）"
+
+
+# --------------------------------------------------------------------------- #
+# 4. after_seq 是 exclusive：after_seq=5 时第一个回包 seq == 6
+# --------------------------------------------------------------------------- #
+def test_after_seq_is_exclusive() -> None:
+    from _fake_ws import FakeWSServer
+
+    # 模拟后端的重放语义：sqlite_store 的 WHERE turn_id = ? AND seq > ?
+    events = [dict(_CONTRACT_STREAM_EVENT, seq=n) for n in range(1, 7)]
+    seen_subscribe: list[dict] = []
+    forwarded: list[str] = []
+
+    def on_text(conn, raw: str) -> None:
+        frame = json.loads(raw)
+        if frame.get("type") != "subscribe_turn":
+            return
+        seen_subscribe.append(frame)
+        after = int(frame.get("after_seq") or 0)
+        for event in events:
+            if event["seq"] > after:  # exclusive
+                conn.send_json(event)
+
+    server = FakeWSServer(on_text).start()
+    try:
+        port = server.port
+        bridge = TurnBridge(port_provider=lambda: port, send_to_relay=forwarded.append)
+        bridge.start()
+        try:
+            deadline = time.monotonic() + 5
+            while not bridge.connected and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert bridge.connected, "bridge 没连上本地假后端"
+
+            bridge.offer(
+                json.dumps(
+                    {
+                        "type": "subscribe_turn",
+                        "turn_id": "t_5c2a90",
+                        "after_seq": 5,
+                        "protocol_version": "2.0",
+                    }
+                )
+            )
+            deadline = time.monotonic() + 5
+            while not forwarded and time.monotonic() < deadline:
+                time.sleep(0.02)
+        finally:
+            bridge.stop()
+    finally:
+        server.stop()
+
+    assert AFTER_SEQ_EXCLUSIVE is True
+    assert seen_subscribe and seen_subscribe[0]["after_seq"] == 5, seen_subscribe
+    assert forwarded, "没有收到任何回包"
+    first = json.loads(forwarded[0])
+    assert first["seq"] == 6, f"after_seq=5 的第一个回包必须是 seq=6，实际 {first['seq']}"
+    assert [json.loads(x)["seq"] for x in forwarded] == [6], "exclusive 语义下只应补发 6"
+
+
+def test_contract_fixture_matches_delivery() -> None:
+    """若设置了 TB_CONTRACT_DIR，校验内联 fixture 与权威样例逐字段一致。"""
+    contract_dir = os.environ.get("TB_CONTRACT_DIR") or ""
+    if not contract_dir:
+        print("    (跳过：未设置 TB_CONTRACT_DIR)")
+        return
+    path = Path(contract_dir) / "stream-event.desktop.json"
+    if not path.is_file():
+        print(f"    (跳过：{path} 不存在)")
+        return
+    on_disk = json.loads(path.read_text(encoding="utf-8"))
+    assert on_disk == _CONTRACT_STREAM_EVENT, "内联 fixture 与 contract/stream-event.desktop.json 已漂移"
+
+
+# --------------------------------------------------------------------------- #
+# 5. close code 分档 + 退避
+# --------------------------------------------------------------------------- #
+def test_close_code_policy() -> None:
+    assert plan_for_close(1001) is CloseAction.RECONNECT_NOW, "1001 优雅停机必须立刻重连"
+    assert plan_for_close(1013) is CloseAction.RECONNECT_BACKOFF
+    assert plan_for_close(1011) is CloseAction.RECONNECT_BACKOFF
+    assert plan_for_close(None) is CloseAction.RECONNECT_BACKOFF
+    for code in (4029, 4001, 4003, 1008, 1000, 1002, 1009, 4008):
+        assert plan_for_close(code) is CloseAction.STOP, f"{code} 不应该重连"
+
+    # 1013 的退避必须比普通故障"更慢地回来"（立刻重连是二次自杀）
+    overload = [next_backoff(next_backoff(next_backoff(1.0, 1013), 1013), 1013)]
+    normal = [next_backoff(next_backoff(next_backoff(1.0, 1011), 1011), 1011)]
+    assert overload[0] > normal[0], (overload, normal)
+    assert overload[0] <= relay_config.BACKOFF_MAX_OVERLOAD
+    assert anext_backoff_capped() == relay_config.BACKOFF_MAX
+
+
+def anext_backoff_capped() -> float:
+    delay = 1.0
+    for _ in range(20):
+        delay = next_backoff(delay, 1011)
+    return delay
+
+
+# --------------------------------------------------------------------------- #
+# 附加：帧透传边界（铁律 1 / 铁律 3）
+# --------------------------------------------------------------------------- #
+def test_business_frame_passthrough() -> None:
+    raw = json.dumps(
+        {
+            "type": "start_turn",
+            "protocol_version": "2.0",
+            "content": "你好",
+            "session_id": None,
+            "client_submission_id": "9f1c0a7e-3b2d-4c58-9a11-6d0e5b7c2f04",
+            "capability": "chat",
+        },
+        ensure_ascii=False,
+    )
+    # 已带 protocol_version ⇒ 原文返回（字节级不动）
+    assert prepare_for_backend(raw) == raw
+
+    # 缺 protocol_version ⇒ 只补这一个字段，其余字段一个不多一个不少
+    stripped = json.dumps({"type": "start_turn", "content": "你好"}, ensure_ascii=False)
+    fixed = json.loads(prepare_for_backend(stripped))
+    assert fixed == {"type": "start_turn", "content": "你好", "protocol_version": "2.0"}, fixed
+
+    # 保留命名空间不许进后端；非法 JSON 也不许
+    assert prepare_for_backend('{"type":"relay.hello","pod":"p1"}') is None
+    assert prepare_for_backend("not json") is None
+    assert prepare_for_backend("[1,2,3]") is None
+
+
+def test_credentials_survive_logout_but_keep_device_id() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        store = RelayCredentialStore(Path(tmp))
+        device_id = store.device_id()
+        assert device_id.startswith("m_") and len(device_id) > 3
+        store.save(
+            RelayTicket(
+                access_token="a",
+                refresh_token="r",
+                device_id=device_id,
+                account_id="acct",
+                expires_at=time.time() + 3600,
+                refresh_expires_at=time.time() + 86400,
+            )
+        )
+        assert store.load() is not None
+        # "退出登录"只清票，绝不换 device_id（换了就等于换了一台电脑）
+        store.clear()
+        assert store.load() is None
+        assert store.device_id() == device_id, "clear() 后 device_id 必须不变"
+        # 日志里只能出现 redacted，绝不能出现 token
+        log_line = RelayTicket(access_token="secret-a", refresh_token="secret-r",
+                               device_id=device_id).redacted()
+        assert "secret" not in log_line, log_line
+
+
+# --------------------------------------------------------------------------- #
+# runner
+# --------------------------------------------------------------------------- #
+def main() -> int:
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
+    failed = 0
+    for test in tests:
+        started = time.monotonic()
+        try:
+            test()
+        except Exception:  # noqa: BLE001
+            failed += 1
+            print(f"[FAIL] {test.__name__} ({time.monotonic() - started:.2f}s)")
+            traceback.print_exc()
+        else:
+            print(f"[ok]   {test.__name__} ({time.monotonic() - started:.2f}s)")
+    print(f"\n{len(tests) - failed}/{len(tests)} passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

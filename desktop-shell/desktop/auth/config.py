@@ -74,9 +74,30 @@ _TOKENGINE_ENDPOINT_KEYS = (
 )
 _CONFIG_KEYS = (*_TOKENGINE_ENDPOINT_KEYS, "api_base")
 
+# --------------------------------------------------------------------------- #
+# 设备遥控中继（device relay）—— 与上面的 LLM 网关 relay_base **完全隔离**
+# --------------------------------------------------------------------------- #
+# 键名、环境变量、解析函数三者都独立，理由不是命名洁癖：同名会让 WS 地址被
+# normalize_relay() 补上 /v1（→ 握手打 /v1/ws/device 得到 404），也会让用户的
+# 本地网关覆盖顺带改掉设备通道。三处必须一起看：
+#   * 本文件 :23 附近的 relay_base（模型网关，默认 .../v1）
+#   * 本文件 normalize_relay()（只服务模型网关，会补 /v1）
+#   * 本节的 device_relay_base（本机 ⇄ 遥控中继，WS 基址，不带路径）
+DEVICE_RELAY_KEY = "device_relay_base"
+DEVICE_RELAY_ENV = "DEVICE_RELAY_BASE"
+# 只用于读 endpoints.json 的那一个键；**不要**并进 _TOKENGINE_ENDPOINT_KEYS
+# （那条链会被 explicit_overrides / 账号 payload 复用，并进 = 串通道）。
+_DEVICE_ENDPOINT_KEYS = (DEVICE_RELAY_KEY,)
 
-def _read_endpoints_file(root: Optional[Path]) -> dict[str, str]:
-    """读取 <root>/endpoints.json（打包版的外部覆盖点）。缺失/损坏都静默回退。"""
+
+def _read_endpoints_file(
+    root: Optional[Path], keys: tuple[str, ...] = _CONFIG_KEYS
+) -> dict[str, str]:
+    """读取 <root>/endpoints.json（打包版的外部覆盖点）。缺失/损坏都静默回退。
+
+    ``keys`` 决定只收哪些键：默认是 LLM 网关/主站那一组；设备中继用
+    ``_DEVICE_ENDPOINT_KEYS`` 单独读一次，避免把一个通道的键混进另一个通道的解析链。
+    """
     if root is None:
         return {}
     path = Path(root) / "endpoints.json"
@@ -100,7 +121,7 @@ def _read_endpoints_file(root: Optional[Path]) -> dict[str, str]:
                 legacy_key,
             )
     out: dict[str, str] = {}
-    for key in _CONFIG_KEYS:
+    for key in keys:
         value = data.get(key)
         if isinstance(value, str) and value.strip():
             out[key] = value.strip()
@@ -346,3 +367,68 @@ def resolve_relay(
     if fallback:
         return fallback, "local-config"
     return normalize_relay(api_base), "local-config" if api_base else "unset"
+
+
+# --------------------------------------------------------------------------- #
+# 设备遥控中继地址（独立解析链，**不得**经过 normalize_relay）
+# --------------------------------------------------------------------------- #
+# 支持的写法（URL 路径与查询串一律丢弃 —— 中继端点固定是 /ws/device 与 /relay/token）：
+#   relay.example.com              → wss://relay.example.com
+#   https://relay.example.com      → wss://relay.example.com
+#   wss://relay.example.com/ws/    → wss://relay.example.com
+#   http://127.0.0.1:8080          → ws://127.0.0.1:8080     （联调/自托管）
+_WS_SCHEME_OF = {"http": "ws", "https": "wss", "ws": "ws", "wss": "wss"}
+
+
+def device_relay_base(root: Optional[Path] = None) -> str:
+    """设备中继的**原始**配置值（未规整），未配置返回空串。
+
+    优先级：``DEVICE_RELAY_BASE`` 环境变量 > ``endpoints.json`` 的
+    ``device_relay_base`` > 空串。刻意**不**提供内置默认域名：写死一个没人验证过的
+    域名，只会在每台机器上制造一条看不懂的 DNS 失败日志。
+    """
+    env_value = (os.environ.get(DEVICE_RELAY_ENV) or "").strip()
+    if env_value:
+        return env_value
+    file_over = _read_endpoints_file(root, _DEVICE_ENDPOINT_KEYS)
+    return (file_over.get(DEVICE_RELAY_KEY) or "").strip()
+
+
+def _device_relay_parts(value: str) -> tuple[str, str]:
+    """把任意写法拆成 ``(ws_scheme, netloc)``；不可用返回 ``("", "")``。"""
+    text = (value or "").strip()
+    if not text:
+        return "", ""
+    if "://" not in text:
+        text = "wss://" + text
+    try:
+        parsed = urllib.parse.urlparse(text)
+    except ValueError:
+        return "", ""
+    ws_scheme = _WS_SCHEME_OF.get((parsed.scheme or "").lower(), "")
+    netloc = parsed.netloc or ""
+    if not ws_scheme or not netloc:
+        return "", ""
+    return ws_scheme, netloc
+
+
+def resolve_device_relay(root: Optional[Path] = None) -> str:
+    """设备中继的 WS 基址，形如 ``wss://host[:port]``（**不带路径**）；未配置返回空串。
+
+    与 :func:`resolve_relay` / :func:`normalize_relay` 是两个世界：这里不补 ``/v1``、
+    不看 userinfo、不读账号 payload。混用会让 WS 地址变成
+    ``https://relay.example.com/v1``，握手打到 ``/v1/ws/device`` 得到 404 ——
+    看起来像"域名配错"，实际上是解析链串了通道。
+    """
+    ws_scheme, netloc = _device_relay_parts(device_relay_base(root))
+    return f"{ws_scheme}://{netloc}" if ws_scheme else ""
+
+
+def resolve_device_relay_http(root: Optional[Path] = None) -> str:
+    """设备中继的 HTTP 基址（换票用），与 :func:`resolve_device_relay` 同源同 host。"""
+    ws_base = resolve_device_relay(root)
+    if ws_base.startswith("wss://"):
+        return "https://" + ws_base[len("wss://"):]
+    if ws_base.startswith("ws://"):
+        return "http://" + ws_base[len("ws://"):]
+    return ""

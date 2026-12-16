@@ -84,6 +84,10 @@ a = Analysis(
         "webview.platforms.winforms",
         "webview.platforms.edgechromium",
         "pystray._win32",
+        # 手机遥控中继的 WS 客户端（desktop/relay/connection.py 里延迟 import，
+        # 静态分析扫不到；漏了它 frozen 产物运行到建连那一刻才炸）。
+        "websockets",
+        "websockets.sync.client",
     ],
     hookspath=[],
     runtime_hooks=[],

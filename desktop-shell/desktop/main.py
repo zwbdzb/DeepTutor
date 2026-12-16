@@ -58,6 +58,7 @@ from desktop.native_menu_backend import (
     set_account_chip_hidden,
 )
 from desktop.process import DEFAULT_FRONTEND_PORT, DeepTutorProcess
+from desktop import relay as relay_agent
 import desktop.runtime as rt
 from desktop.splash import splash_html
 from desktop.telemetry_reporter import (
@@ -772,6 +773,22 @@ def bootstrap(window, api: Api, auth: AuthManager) -> None:
 
         proc.supervise(on_event=_on_service_event)
 
+        # 5.6 手机遥控中继通道（M1「打通」）：引擎就绪后才拉起来。
+        #     * 失败**不阻塞 UI、不弹窗**，只打日志（遥控是关键路径之外的旁路能力）；
+        #     * 端口用 provider 每次现读：后端端口是 ephemeral 的，重启后可能变，
+        #       长连接不能吊在一个固定数字上（process.py:827 回读实际端口）；
+        #     * 平台登录态用 auth.telemetry_access_token（只读本地、不刷新、不联网），
+        #       未登录时通道空转等待，不制造重试风暴。
+        try:
+            relay_worker = relay_agent.start_worker(
+                port_provider=lambda: int(getattr(_shared.get("proc"), "backend_port", 0) or 0),
+                platform_token_provider=auth.telemetry_access_token,
+            )
+            if relay_worker is not None:
+                _shared["relay_worker"] = relay_worker
+        except Exception:  # noqa: BLE001  遥控起不来不影响应用本体
+            log.exception("遥控中继通道启动失败（忽略，继续启动）")
+
         # 6. 登录门控会话主循环（门控 ↔ 应用，退出登录即回门控页）
         stop_evt = threading.Event()
         _shared["session_stop"] = stop_evt
@@ -916,6 +933,12 @@ def _on_closed() -> None:
     tray = _shared.pop("tray", None)
     if tray is not None:
         tray.stop()
+    # 遥控通道先停：它的 daemon 线程还在等 WebSocket，先关比最后被进程杀掉干净
+    if _shared.pop("relay_worker", None) is not None:
+        try:
+            relay_agent.stop_worker()
+        except Exception:  # noqa: BLE001  退出路径不许抛
+            log.exception("停止遥控通道失败（忽略）")
     stop_evt = _shared.get("session_stop")
     if isinstance(stop_evt, threading.Event):
         stop_evt.set()

@@ -59,6 +59,9 @@ a = Analysis(
         "webview.platforms.cocoa",
         # pystray 的后端在运行时按 sys.platform 动态 import，静态分析扫不到。
         "pystray._darwin",
+        # 手机遥控中继的 WS 客户端（与 Windows spec 同步：漏了它只有 Windows 能跑）。
+        "websockets",
+        "websockets.sync.client",
     ],
     hookspath=[],
     runtime_hooks=[],
