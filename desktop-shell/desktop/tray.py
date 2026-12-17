@@ -96,6 +96,7 @@ class SystemTray:
         self._phones_cache: list = []
         self._phones_loaded = False
         self._phones_error = ""
+        self._phones_thread = None
 
     # -- lifecycle ------------------------------------------------------- #
     def start(self) -> None:
@@ -128,6 +129,8 @@ class SystemTray:
                     pystray.MenuItem("重新申领配对码", self._pair_phone_renew),
                     # M3：文件隧道可访问目录（动态子菜单：勾选态每次打开时现读配置）
                     pystray.MenuItem("可访问目录…", pystray.Menu(self._roots_menu)),
+                    # M4：已配对手机列表 + 解除配对（动态子菜单，后台线程定时刷新）
+                    pystray.MenuItem("已配对手机…", pystray.Menu(self._phones_menu)),
                     pystray.Menu.SEPARATOR,
                     pystray.MenuItem("退出", self.quit),
                 ),
@@ -153,6 +156,7 @@ class SystemTray:
                 icon.visible = True
         except Exception:  # noqa: BLE001
             log.exception("could not show system tray icon")
+        self._start_phones_refresh()
 
     def _on_open(self, icon=None, item=None) -> None:
         """托盘「打开」：显示窗口，并顺带机会性拉起已停止的遥控 worker。"""
@@ -278,6 +282,197 @@ class SystemTray:
         )
         # 超时即倒计时归零：对话框自动关闭
         dialogs.message_box(title, text, 0x40, timeout_ms=remaining * 1000)
+
+    # -- 手机遥控：M4 已配对手机列表 / 解绑 -------------------------------- #
+    def _start_phones_refresh(self) -> None:
+        thread = self._phones_thread
+        if thread is not None and thread.is_alive():
+            return
+        self._phones_thread = threading.Thread(
+            target=self._phones_refresh_loop, daemon=True, name="dt-phones-refresh"
+        )
+        self._phones_thread.start()
+
+    def _phones_worker_ready(self) -> bool:
+        """worker 线程活着且中继地址已配置时才去拉列表（未启用遥控时不必打网络）。"""
+        from desktop import relay as relay_agent
+
+        try:
+            status = relay_agent.worker_status()
+            if not status or status.startswith("未启动") or status.startswith("已停止"):
+                return False
+            base = relay_agent.resolve_device_relay() or ""
+            return bool(str(base).strip())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _phones_refresh_loop(self) -> None:
+        while not self._stop_event.is_set():
+            if self._stop_event.wait(15):
+                break
+            try:
+                if not self._phones_worker_ready():
+                    continue
+                self._fetch_phones()
+            except Exception:  # noqa: BLE001  绝不能因为中继挂了把托盘线程打死
+                log.debug("刷新已配对手机异常（忽略）", exc_info=True)
+
+    def _update_phones_menu(self) -> None:
+        icon = self._icon
+        if icon is not None:
+            try:
+                icon.update_menu()
+            except Exception:  # noqa: BLE001
+                log.debug("更新托盘菜单失败（忽略）", exc_info=True)
+
+    def _fetch_phones(self) -> None:
+        """拉一次已配对手机并更新缓存/错误状态；有变化才 update_menu。"""
+        from desktop import relay as relay_agent
+
+        old_cache = list(self._phones_cache)
+        old_loaded = self._phones_loaded
+        old_error = self._phones_error
+        try:
+            phones = relay_agent.list_paired_phones()
+        except Exception as exc:  # noqa: BLE001
+            new_error = f"{type(exc).__name__}"
+            self._phones_error = new_error
+            log.debug("获取已配对手机失败：%s: %s", type(exc).__name__, exc)
+            if new_error != old_error:
+                self._update_phones_menu()
+            return
+        self._phones_cache = list(phones)
+        self._phones_loaded = True
+        self._phones_error = ""
+        if (
+            not old_loaded
+            or old_error
+            or [p.phone_id for p in phones] != [p.phone_id for p in old_cache]
+            or phones != old_cache
+        ):
+            self._update_phones_menu()
+
+    def _phone_menu_label(self, phone) -> str:
+        from desktop.relay.pairing import sanitize_for_log
+
+        label = sanitize_for_log(getattr(phone, "phone_label", "") or "", 32)
+        phone_id = str(getattr(phone, "phone_id", "") or "")
+        return f"{label or '未命名手机'}  ·  {phone_id[:8]}…"
+
+    def _make_phone_label(self, phone) -> Callable:
+        # pystray 的文本 callable 以「item 自身」为唯一实参调用（见 MenuItem.text）
+        def _label(item=None) -> str:
+            return self._phone_menu_label(phone)
+
+        return _label
+
+    def _make_phone_action(self, phone) -> Callable:
+        # 注意 pystray.MenuItem 的 action 校验：最多两个位置参数（icon, item）。
+        # 不能在 lambda 里用 ``p=phone`` 默认参数（co_argcount 会变成 3 → ValueError）。
+        def _unpair(icon=None, item=None) -> None:
+            self._unpair_phone(phone)
+
+        return _unpair
+
+    def _phones_menu(self):
+        """「已配对手机…」子菜单（生成器，pystray 每次展开时调用）。"""
+        import pystray
+
+        if self._phones_error:
+            yield pystray.MenuItem("（获取失败，稍后自动重试）", None, enabled=False)
+        cache = list(self._phones_cache)
+        if cache:
+            for phone in cache:
+                yield pystray.MenuItem(
+                    self._make_phone_label(phone),
+                    self._make_phone_action(phone),
+                )
+        else:
+            if self._phones_error:
+                if self._phones_loaded:
+                    yield pystray.MenuItem("（还没有已配对的手机）", None, enabled=False)
+            elif not self._phones_loaded:
+                yield pystray.MenuItem(
+                    "（正在获取已配对手机…）", None, enabled=False
+                )
+            else:
+                yield pystray.MenuItem("（还没有已配对的手机）", None, enabled=False)
+        yield pystray.Menu.SEPARATOR
+        yield pystray.MenuItem(
+            "刷新列表", lambda icon, item: self._refresh_phones_now()
+        )
+
+    def _refresh_phones_now(self, icon=None, item=None) -> None:
+        def _run() -> None:
+            try:
+                self._fetch_phones()
+            except Exception:  # noqa: BLE001
+                log.debug("手动刷新已配对手机异常（忽略）", exc_info=True)
+            finally:
+                self._update_phones_menu()
+
+        threading.Thread(
+            target=_run, daemon=True, name="dt-phones-refresh-now"
+        ).start()
+
+    def _unpair_phone(self, phone) -> None:
+        from desktop import dialogs
+        from desktop.relay.pairing import sanitize_for_log
+
+        label = sanitize_for_log(getattr(phone, "phone_label", "") or "", 32) or "未命名手机"
+        try:
+            choice = dialogs.message_box(
+                "解除配对",
+                f"确定解除与手机「{label}」的配对？\n"
+                "解除后该手机需要重新输入电脑上的配对码才能再用。",
+                0x01,
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.warning("解除配对确认框失败：%s: %s", type(exc).__name__, exc)
+            return
+        if choice != 1:  # 2 = 取消（或用户直接关掉对话框）
+            return
+        threading.Thread(
+            target=self._unpair_phone_worker,
+            args=(phone,),
+            daemon=True,
+            name="dt-unpair-phone",
+        ).start()
+
+    def _unpair_phone_worker(self, phone) -> None:
+        from desktop import dialogs
+        from desktop import relay as relay_agent
+        from desktop.relay.pairing import sanitize_for_log
+
+        phone_id = str(getattr(phone, "phone_id", "") or "")
+        try:
+            res = relay_agent.unpair_phone(phone_id)
+        except Exception as exc:  # noqa: BLE001
+            log.warning(
+                "解除配对失败 phone=%s err=%s: %s",
+                sanitize_for_log(phone_id, 64),
+                type(exc).__name__,
+                exc,
+            )
+            dialogs.message_box(
+                APP_NAME,
+                f"解除配对失败：\n{exc}\n\n"
+                "请确认电脑端已登录账号、网络可用后重试。",
+                0x30,
+            )
+            return
+        log.info(
+            "已解除配对 phone=%s pairs_revoked=%s families_revoked=%s phones_closed=%s",
+            sanitize_for_log(phone_id, 64),
+            res.get("pairs_revoked"),
+            res.get("families_revoked"),
+            res.get("phones_closed"),
+        )
+        # 幂等解绑：pairs_revoked 是 0（本来就不存在/已解绑）也从本地列表移除
+        self._phones_cache = [
+            p for p in self._phones_cache if getattr(p, "phone_id", "") != phone_id
+        ]
+        self._update_phones_menu()
 
     # -- 手机遥控：M3 可访问目录 ------------------------------------------ #
     def _roots_menu(self):

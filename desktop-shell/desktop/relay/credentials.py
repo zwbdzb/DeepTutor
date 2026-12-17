@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 import threading
 import time
 import uuid
@@ -36,6 +37,21 @@ log = logging.getLogger("dt.relay.credentials")
 
 FILE_NAME = "relay.json"
 _FILE_VERSION = 1
+
+
+def _harden_permissions(path: Path) -> None:
+    """posix 下把票据文件收紧到 0600、所在目录收紧到 0700（Windows 走 DPAPI，直接返回）。
+
+    非 Windows 环境票据是明文 JSON（见模块 docstring），90 天有效的 refresh token
+    不能给同机其它用户读。失败只打一条 warning，绝不因为 chmod 失败让保存/清除抛异常。
+    """
+    if os.name != "posix":
+        return
+    try:
+        os.chmod(path, 0o600)
+        os.chmod(path.parent, 0o700)
+    except OSError as exc:
+        log.warning("票据文件权限收紧失败：%s", type(exc).__name__)
 
 
 @dataclass(frozen=True)
@@ -170,8 +186,14 @@ class RelayCredentialStore:
             log.warning("DPAPI 不可用（非 Windows 环境），relay 票将明文存储")
             body = {"encrypted": False, "blob": text}
         tmp = self._path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(body, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(self._path)
+        if os.name == "posix":
+            # 创建临时文件时就带 0600，避免"先按默认 umask 宽权限创建、再 chmod"的窗口
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(body, f, ensure_ascii=False, indent=2)
+        else:
+            tmp.write_text(json.dumps(body, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, self._path)
 
     # -- 设备标识 ---------------------------------------------------------- #
     def device_id(self) -> str:
@@ -223,6 +245,7 @@ class RelayCredentialStore:
                 self._write_body(payload)
             except OSError as exc:
                 log.warning("relay 票落盘失败（本次进程内仍然有效）：%s", exc)
+            _harden_permissions(self._path)
             self._cache = ticket
             self._loaded = True
             self._device_id = device_id
@@ -236,5 +259,6 @@ class RelayCredentialStore:
                 self._write_body(payload)
             except OSError:
                 pass
+            _harden_permissions(self._path)
             self._cache = None
             self._loaded = True

@@ -32,12 +32,15 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
+from urllib.parse import quote
 
 from . import config as relay_config
 from .tickets import (
     RelayAuthRequired,
     RelayTicketError,
     RelayTicketManager,
+    delete_json as _base_delete_json,
+    get_json as _base_get_json,
     post_json as _base_post_json,
 )
 
@@ -135,6 +138,16 @@ class PairingError(RuntimeError):
         self.retryable = retryable
 
 
+@dataclass(frozen=True)
+class PairedPhone:
+    """一台已配对手机（``GET /relay/pairing`` 的一条）。"""
+
+    phone_id: str
+    phone_label: str = ""
+    scopes: tuple[str, ...] = ()
+    created_at: str = ""
+
+
 class PairingAuthError(PairingError):
     """票不够用：没有平台登录态 / 401 / 403 —— 重试无意义，等用户处理。"""
 
@@ -160,6 +173,8 @@ class PairingService:
         post: Optional[
             Callable[[str, str, dict[str, Any], float], tuple[int, dict[str, Any]]]
         ] = None,
+        get: Optional[Callable[[str, str, float], tuple[int, dict[str, Any]]]] = None,
+        delete: Optional[Callable[[str, str, float], tuple[int, dict[str, Any]]]] = None,
         name_provider: Callable[[], str] = machine_name,
         platform_provider: Callable[[], str] = detect_platform,
         clock: Callable[[], float] = time.time,
@@ -172,6 +187,8 @@ class PairingService:
         )
         self._http_base = http_base_provider
         self._post = post or post_pairing
+        self._get = get or _base_get_json
+        self._delete = delete or _base_delete_json
         self._name = name_provider
         self._platform = platform_provider
         self._clock = clock
@@ -308,3 +325,152 @@ class PairingService:
             raise PairingError(
                 f"配对码申领失败：{detail}", status=status, retryable=retryable
             )
+
+    # -- M4：已配对手机列表 / 按手机解绑 ------------------------------------- #
+    def _http_base_or_raise(self) -> str:
+        http_base = (self._http_base() or "").rstrip("/")
+        if not http_base:
+            raise PairingError(
+                "device_relay_base 未配置（设 %s 或 endpoints.json 的 %s）"
+                % (relay_config.DEVICE_RELAY_ENV, relay_config.DEVICE_RELAY_KEY),
+                code="device_relay_unset",
+            )
+        return http_base
+
+    def _fresh_ticket(self) -> Any:
+        try:
+            return self._tickets.ensure_fresh()
+        except RelayAuthRequired as exc:
+            raise PairingAuthError(
+                f"没有可用的平台登录态：{exc}", code=exc.code or "auth_required"
+            ) from exc
+        except RelayTicketError as exc:
+            raise PairingError(
+                f"换票失败：{exc}",
+                status=exc.status,
+                code=exc.code,
+                retryable=exc.retryable,
+            ) from exc
+
+    def _phone_request(
+        self,
+        url: str,
+        call: Callable[[str, str, float], tuple[int, dict[str, Any]]],
+        *,
+        what: str,
+    ) -> dict[str, Any]:
+        """带票发 GET/DELETE：401/403 换票重试一次；其它错误按契约映射成 PairingError。"""
+        auth_retried = False
+        while True:
+            ticket = self._fresh_ticket()
+            try:
+                status, data = call(url, ticket.access_token, self._timeout)
+            except Exception as exc:  # noqa: BLE001  网络/超时/ssl 一律判可重试网络错
+                raise PairingError(
+                    f"{what}失败：{type(exc).__name__}: {exc}",
+                    code="network_error",
+                    retryable=True,
+                ) from exc
+            if not isinstance(data, dict):
+                data = {}
+
+            if status in (401, 403):
+                if not auth_retried:
+                    auth_retried = True
+                    self._tickets.invalidate_access()
+                    log.info("%s被 %s 拒绝，重新换票后重试一次", what, status)
+                    continue
+                code = str(data.get("code") or "auth_rejected")
+                raise PairingAuthError(
+                    f"{what}被拒：HTTP {status}（{code}）", status=status, code=code
+                )
+
+            if status != 200:
+                raise PairingError(
+                    f"{what}失败：HTTP {status}",
+                    status=status,
+                    code=str(data.get("code") or ""),
+                    retryable=status in _RETRYABLE_STATUS,
+                )
+            return data
+
+    def list_phones(self) -> list[PairedPhone]:
+        """拉取本机已配对的手机列表（保持中继返回顺序；逐行容错）。"""
+        http_base = self._http_base_or_raise()
+        url = f"{http_base}/relay/pairing"
+        data = self._phone_request(url, self._get, what="获取已配对手机")
+        pairs = data.get("pairs")
+        if not isinstance(pairs, list):
+            pairs = []
+        phones: list[PairedPhone] = []
+        for item in pairs:
+            if not isinstance(item, dict):
+                log.debug("已配对手机条目不是对象，已跳过")
+                continue
+            raw_id = item.get("phone_id")
+            if not isinstance(raw_id, str) or not raw_id.strip():
+                log.debug("已配对手机条目缺少有效 phone_id，已跳过")
+                continue
+            phone_id = raw_id.strip()
+            raw_label = item.get("phone_label")
+            phone_label = raw_label if isinstance(raw_label, str) else ""
+            raw_scopes = item.get("scopes")
+            if isinstance(raw_scopes, list):
+                scopes = tuple(s for s in raw_scopes if isinstance(s, str))
+            else:
+                scopes = ()
+            raw_created = item.get("created_at")
+            created_at = raw_created if isinstance(raw_created, str) else ""
+            phones.append(
+                PairedPhone(
+                    phone_id=phone_id,
+                    phone_label=phone_label,
+                    scopes=scopes,
+                    created_at=created_at,
+                )
+            )
+        log.info(
+            "已配对手机 %d 台%s",
+            len(phones),
+            ("：" + ", ".join(sanitize_for_log(p.phone_id, 64) for p in phones))
+            if phones
+            else "",
+        )
+        return phones
+
+    def unpair_phone(self, phone_id: str) -> dict[str, Any]:
+        """解绑一台手机（``DELETE /relay/pairing/{phone_id}``）。幂等：已解绑也返回成功。"""
+        pid = str(phone_id or "").strip()
+        if not pid or len(pid) > 128 or "/" in pid:
+            raise PairingError("phone_id 非法（为空/超长/含斜杠）", code="invalid_phone_id")
+        http_base = self._http_base_or_raise()
+        url = f"{http_base}/relay/pairing/{quote(pid, safe='')}"
+        data = self._phone_request(url, self._delete, what="解除配对")
+        if data.get("revoked") is not True:
+            raise PairingError(
+                "解除配对响应缺少 revoked=true", status=200, code="malformed_response"
+            )
+
+        def _as_int(key: str) -> int:
+            value = data.get(key)
+            if isinstance(value, bool) or value is None:
+                return 0
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return 0
+
+        result = {
+            "revoked": True,
+            "pairs_revoked": _as_int("pairs_revoked"),
+            "families_revoked": _as_int("families_revoked"),
+            "phones_closed": _as_int("phones_closed"),
+        }
+        log.info(
+            "解除配对 phone=%s pairs_revoked=%s families_revoked=%s phones_closed=%s",
+            sanitize_for_log(pid, 64),
+            result["pairs_revoked"],
+            result["families_revoked"],
+            result["phones_closed"],
+        )
+        return result

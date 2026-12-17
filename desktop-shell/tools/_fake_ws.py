@@ -127,6 +127,7 @@ class FakeWSServer:
         on_open: Optional[Callable[[WSConn], None]] = None,
         subprotocol: str = "relay.v1",
         handshake_reject: Optional[tuple[int, dict[str, str]]] = None,
+        port: int = 0,
     ) -> None:
         self._on_text = on_text
         self._on_open = on_open
@@ -136,7 +137,7 @@ class FakeWSServer:
         self.handshake_reject = handshake_reject
         self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._listener.bind(("127.0.0.1", 0))
+        self._listener.bind(("127.0.0.1", int(port)))
         self._listener.listen(8)
         self._listener.settimeout(0.2)
         self.port = int(self._listener.getsockname()[1])

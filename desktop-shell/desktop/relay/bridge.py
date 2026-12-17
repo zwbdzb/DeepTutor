@@ -19,12 +19,13 @@
 """
 from __future__ import annotations
 
+import collections
 import json
 import logging
 import queue
 import threading
 import time
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from . import config as relay_config
 
@@ -36,6 +37,33 @@ AFTER_SEQ_EXCLUSIVE = True
 # 中继 → 后端的排队上限。后端短暂卡顿时宁可丢帧（手机靠 after_seq 重放），
 # 也不要把内存拖爆。
 _INBOUND_MAX = 256
+
+# M5-1 命令帧保底：断线期间缓存命令（start_turn/message/cancel_turn），连上后先发；
+# 并用幂等键（client_submission_id / command_id）在时间窗内去重，避免重复重放被执行两次。
+_PENDING_COMMAND_MAX = 64
+_RECENT_ID_MAX = 1024
+_RECENT_ID_TTL = 600.0
+_COMMAND_TYPES = {"start_turn", "message", "cancel_turn"}
+
+
+def _command_identity(raw: str) -> Optional[str]:
+    """命令帧的幂等键；不是命令帧 / 没有幂等键时返回 ``None``（按普通帧处理）。"""
+    try:
+        payload = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    frame_type = payload.get("type")
+    if not isinstance(frame_type, str) or frame_type not in _COMMAND_TYPES:
+        return None
+    if frame_type in ("start_turn", "message"):
+        cid = payload.get("client_submission_id")
+    else:
+        cid = payload.get("command_id")
+    if isinstance(cid, str) and cid.strip():
+        return cid
+    return None
 
 
 def prepare_for_backend(raw: str) -> Optional[str]:
@@ -91,6 +119,9 @@ class TurnBridge:
         self._ws = None
         self._thread: Optional[threading.Thread] = None
         self._dropped = 0
+        self._pending_cmds: "collections.deque[str]" = collections.deque()
+        self._recent_ids: "collections.OrderedDict[str, float]" = collections.OrderedDict()
+        self._cmd_lock = threading.Lock()
 
     # -- 对外 -------------------------------------------------------------- #
     def start(self) -> None:
@@ -101,6 +132,8 @@ class TurnBridge:
 
     def stop(self, timeout: float = 3.0) -> None:
         self._stop.set()
+        with self._cmd_lock:
+            self._pending_cmds.clear()
         ws = self._ws
         if ws is not None:
             try:
@@ -116,7 +149,27 @@ class TurnBridge:
         return self._connected.is_set()
 
     def offer(self, raw: str) -> bool:
-        """中继来的业务帧入队。后端没连上时返回 False（丢弃并计数，由调用方决定日志级别）。"""
+        """中继来的业务帧入队。
+
+        命令帧（带幂等键的 start_turn/message/cancel_turn）：已发过（TTL 内）直接
+        返回 True 吞掉重复重放；否则入 ``_pending_cmds``（**不要求已连接**，断线期间
+        先缓存，连上后由 :meth:`_pump_inbound` 依序补发）。
+        普通帧：后端没连上时返回 False（丢弃并计数），行为保持不变。
+        """
+        cid = _command_identity(raw)
+        if cid is not None:
+            now = time.monotonic()
+            with self._cmd_lock:
+                self._purge_recent_locked(now)
+                if cid in self._recent_ids:
+                    log.debug("重复命令帧已忽略 cid=%s", cid)
+                    return True
+                while len(self._pending_cmds) >= _PENDING_COMMAND_MAX:
+                    self._pending_cmds.popleft()
+                    self._dropped += 1
+                    log.warning("命令队列满，丢弃最旧一条")
+                self._pending_cmds.append(raw)
+            return True
         if not self._connected.is_set():
             self._dropped += 1
             return False
@@ -126,6 +179,59 @@ class TurnBridge:
         except queue.Full:
             self._dropped += 1
             return False
+
+    # -- 命令幂等 / 保底队列辅助 ------------------------------------------- #
+    def _purge_recent_locked(self, now: float) -> None:
+        cutoff = now - _RECENT_ID_TTL
+        while self._recent_ids:
+            oldest_cid, ts = next(iter(self._recent_ids.items()))
+            if ts < cutoff:
+                self._recent_ids.popitem(last=False)
+            else:
+                break
+
+    def _remember(self, cid: str) -> bool:
+        """记下已发命令的幂等键；TTL 内已存在（重复）返回 False。"""
+        now = time.monotonic()
+        with self._cmd_lock:
+            self._purge_recent_locked(now)
+            if cid in self._recent_ids:
+                return False
+            self._recent_ids[cid] = now
+            while len(self._recent_ids) > _RECENT_ID_MAX:
+                self._recent_ids.popitem(last=False)
+            return True
+
+    def _is_recent(self, cid: Optional[str]) -> bool:
+        if not cid:
+            return False
+        now = time.monotonic()
+        with self._cmd_lock:
+            self._purge_recent_locked(now)
+            return cid in self._recent_ids
+
+    def _flush_pending_commands(self, ws) -> bool:
+        """把 ``_pending_cmds`` 依序发完；发送异常把当前条目放回队首并返回 False。"""
+        while not self._stop.is_set():
+            with self._cmd_lock:
+                if not self._pending_cmds:
+                    return True
+                raw = self._pending_cmds.popleft()
+            prepared = prepare_for_backend(raw)
+            if prepared is None:
+                continue  # 非法帧/保留命名空间：丢弃且不记幂等键
+            cid = _command_identity(raw)
+            if self._is_recent(cid):
+                continue  # 同命令的重复待发条目：已发过，丢弃
+            try:
+                ws.send(prepared)
+            except Exception:  # noqa: BLE001  发失败：放回队首，下次重连再发
+                with self._cmd_lock:
+                    self._pending_cmds.appendleft(raw)
+                return False
+            if cid is not None:
+                self._remember(cid)
+        return True
 
     # -- 内部 -------------------------------------------------------------- #
     def _run(self) -> None:
@@ -213,6 +319,11 @@ class TurnBridge:
 
     def _pump_inbound(self, ws) -> None:
         while not self._stop.is_set():
+            # 连上后先把断线期间缓存的命令帧依序发完（之后每轮也顺手清空新到的命令）
+            if not self._flush_pending_commands(ws):
+                if self._stop.is_set():
+                    break
+                return  # ws 发送失败：剩余命令留在 _pending_cmds，重连再发
             try:
                 raw = self._outbox.get(timeout=0.2)
             except queue.Empty:
@@ -222,6 +333,9 @@ class TurnBridge:
             prepared = prepare_for_backend(raw)
             if prepared is None:
                 continue
+            cid = _command_identity(raw)
+            if cid is not None and not self._remember(cid):
+                continue  # 重复命令帧：跳过不发
             try:
                 ws.send(prepared)
             except Exception:  # noqa: BLE001

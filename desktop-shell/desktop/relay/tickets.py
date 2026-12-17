@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import random
 import threading
 import time
 import urllib.error
@@ -39,6 +40,12 @@ log = logging.getLogger("dt.relay.tickets")
 _ROLE_DESKTOP = "desktop"
 # 换票 POST 的返回解析用；超过这个长度基本不可能是错误 JSON，避免读脏数据
 _MAX_RESPONSE_BYTES = 64 * 1024
+# 换票遇到限流/过载/网关错误时的退避重试（M5-2）。
+# 共 3 次重试 = 最多 4 次请求；Retry-After 也不超过 10s，避免把 UI/通道卡死太久。
+RETRY_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504})
+RETRY_DELAYS = (0.5, 1.5, 3.0)
+RETRY_JITTER = 0.2
+RETRY_AFTER_MAX = 10.0
 
 
 class RelayTicketError(RuntimeError):
@@ -67,6 +74,65 @@ def _no_proxy_opener():
     return urllib.request.build_opener(*handlers)
 
 
+def _decode_body(raw: bytes) -> dict[str, Any]:
+    body: dict[str, Any] = {}
+    if raw:
+        try:
+            decoded = json.loads(raw.decode("utf-8", errors="replace"))
+            if isinstance(decoded, dict):
+                body = decoded
+        except ValueError:
+            body = {}
+    return body
+
+
+def _headers_lower(headers: Any) -> dict[str, str]:
+    if headers is None:
+        return {}
+    try:
+        return {str(k).lower(): str(v) for k, v in headers.items()}
+    except Exception:  # noqa: BLE001  怪 headers 对象当没有
+        return {}
+
+
+def _request_json(
+    method: str,
+    url: str,
+    *,
+    payload: Optional[dict[str, Any]] = None,
+    timeout: float = relay_config.TICKET_TIMEOUT,
+    headers: Optional[dict[str, str]] = None,
+) -> tuple[int, dict[str, Any], dict[str, str]]:
+    """发 JSON 请求，返回 ``(status, body, headers_lower)``。
+
+    HTTP 错误码也当"有响应"返回，不抛；网络异常（URLError/OSError/TimeoutError）
+    向上抛，由调用方决定按网络错处理。``payload is None`` 时不带 body（GET/DELETE）。
+    """
+    request_headers = {"Accept": "application/json"}
+    data: Optional[bytes] = None
+    if payload is not None:
+        request_headers["Content-Type"] = "application/json"
+        data = json.dumps(payload).encode("utf-8")
+    if headers:
+        request_headers.update(headers)
+    request = urllib.request.Request(url, data=data, headers=request_headers, method=method)
+    opener = _no_proxy_opener()
+    resp_headers: dict[str, str] = {}
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            raw = response.read(_MAX_RESPONSE_BYTES)
+            status = int(response.status)
+            resp_headers = _headers_lower(getattr(response, "headers", None))
+    except urllib.error.HTTPError as exc:  # 4xx/5xx 都走这里
+        try:
+            raw = exc.read(_MAX_RESPONSE_BYTES)
+        except Exception:  # noqa: BLE001
+            raw = b""
+        status = int(exc.code)
+        resp_headers = _headers_lower(getattr(exc, "headers", None))
+    return status, _decode_body(raw), resp_headers
+
+
 def post_json(
     url: str,
     payload: dict[str, Any],
@@ -79,34 +145,44 @@ def post_json(
     ``headers`` 是给配对码申领用的附加头（``Authorization: Bearer <access>``）；
     换票本身不带（身份在 body 的 grant_type 里）。
     """
-    request_headers = {"Content-Type": "application/json", "Accept": "application/json"}
-    if headers:
-        request_headers.update(headers)
-    request = urllib.request.Request(
+    status, body, _ = post_json_ex(url, payload, timeout, headers=headers)
+    return status, body
+
+
+def post_json_ex(
+    url: str,
+    payload: dict[str, Any],
+    timeout: float = relay_config.TICKET_TIMEOUT,
+    *,
+    headers: Optional[dict[str, str]] = None,
+) -> tuple[int, dict[str, Any], dict[str, str]]:
+    """与 :func:`post_json` 相同，但多返回一份小写键的响应头（读 Retry-After 用）。"""
+    return _request_json("POST", url, payload=payload, timeout=timeout, headers=headers)
+
+
+def get_json(
+    url: str, access_token: str, timeout: float = relay_config.TICKET_TIMEOUT
+) -> tuple[int, dict[str, Any]]:
+    """带桌面 access 票 GET（无 body），返回 ``(status, body)``。"""
+    status, body, _ = _request_json(
+        "GET",
         url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers=request_headers,
-        method="POST",
+        timeout=timeout,
+        headers={"Authorization": f"Bearer {access_token}"},
     )
-    opener = _no_proxy_opener()
-    try:
-        with opener.open(request, timeout=timeout) as response:
-            raw = response.read(_MAX_RESPONSE_BYTES)
-            status = int(response.status)
-    except urllib.error.HTTPError as exc:  # 4xx/5xx 都走这里
-        try:
-            raw = exc.read(_MAX_RESPONSE_BYTES)
-        except Exception:  # noqa: BLE001
-            raw = b""
-        status = int(exc.code)
-    body: dict[str, Any] = {}
-    if raw:
-        try:
-            decoded = json.loads(raw.decode("utf-8", errors="replace"))
-            if isinstance(decoded, dict):
-                body = decoded
-        except ValueError:
-            body = {}
+    return status, body
+
+
+def delete_json(
+    url: str, access_token: str, timeout: float = relay_config.TICKET_TIMEOUT
+) -> tuple[int, dict[str, Any]]:
+    """带桌面 access 票 DELETE（无 body），返回 ``(status, body)``。"""
+    status, body, _ = _request_json(
+        "DELETE",
+        url,
+        timeout=timeout,
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
     return status, body
 
 
@@ -126,6 +202,8 @@ class RelayTicketManager:
         clock: Callable[[], float] = time.time,
         skew: float = relay_config.ACCESS_SKEW,
         timeout: float = relay_config.TICKET_TIMEOUT,
+        sleep: Callable[[float], None] = time.sleep,
+        rand: Callable[[], float] = random.random,
     ) -> None:
         self._store = store or RelayCredentialStore()
         self._http_base = http_base_provider
@@ -134,6 +212,8 @@ class RelayTicketManager:
         self._clock = clock
         self._skew = skew
         self._timeout = timeout
+        self._sleep = sleep
+        self._rand = rand
         self._ticket: Optional[RelayTicket] = None
         self._state_lock = threading.RLock()
         # 单飞闸门：持锁期间只可能有一个刷新请求在飞
@@ -233,7 +313,7 @@ class RelayTicketManager:
         url = f"{http_base}/relay/token"
         log.info("换票：grant_type=%s device_id=%s", grant_type, device_id)
         try:
-            status, data = self._post(url, body, self._timeout)
+            status, data = self._post_with_retry(url, body)
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
             raise RelayTicketError(f"换票请求失败：{exc}", retryable=True) from exc
 
@@ -264,6 +344,87 @@ class RelayTicketManager:
         # 只打 redacted：expires_in 可以打，token 一个字符都不行
         log.info("换票成功：%s", ticket.redacted())
         return ticket
+
+    def _post_with_retry(
+        self, url: str, payload: dict[str, Any], *, headers: Optional[dict[str, str]] = None
+    ) -> tuple[int, dict[str, Any]]:
+        """发换票请求；429/5xx/网络异常按 RETRY_DELAYS 退避重试（最多 3 次重试）。
+
+        最后一次仍失败：HTTP 状态按原样返回给调用方走原有报错分支；网络异常原样
+        抛出（调用方 ``_refresh_locked`` 会包成 ``RelayTicketError(retryable=True)``）。
+        """
+        total = len(RETRY_DELAYS)
+        use_ex = self._post is post_json
+        for attempt in range(total + 1):
+            resp_headers: dict[str, str] = {}
+            network_exc: Optional[BaseException] = None
+            status = 0
+            data: dict[str, Any] = {}
+            try:
+                if use_ex:
+                    status, data, resp_headers = post_json_ex(
+                        url, payload, self._timeout, headers=headers
+                    )
+                else:
+                    # 注入的打桩 post：兼容 2 元组 (status, body) 与 3 元组 (+headers)
+                    result = self._post(url, payload, self._timeout)
+                    status = int(result[0])
+                    data = result[1] if isinstance(result[1], dict) else {}
+                    if len(result) > 2 and isinstance(result[2], dict):
+                        resp_headers = {
+                            str(k).lower(): str(v) for k, v in result[2].items()
+                        }
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                network_exc = exc
+            except Exception as exc:  # noqa: BLE001  其它打桩异常也按网络类失败处理
+                network_exc = exc
+
+            if network_exc is not None:
+                if attempt >= total:
+                    raise network_exc
+                wait = self._retry_wait(attempt, None, resp_headers)
+                log.info(
+                    "换票遇到 %s，%.2fs 后重试（第 %d/%d 次）",
+                    f"网络异常（{type(network_exc).__name__}）",
+                    wait,
+                    attempt + 1,
+                    total,
+                )
+                self._sleep(wait)
+                continue
+
+            if status in RETRY_STATUS:
+                if attempt >= total:
+                    return status, data
+                wait = self._retry_wait(attempt, status, resp_headers)
+                log.info(
+                    "换票遇到 %s，%.2fs 后重试（第 %d/%d 次）",
+                    f"HTTP {status}",
+                    wait,
+                    attempt + 1,
+                    total,
+                )
+                self._sleep(wait)
+                continue
+
+            return status, data
+        # 循环必然在上面 return / raise，这里只是兜底
+        return 0, {}
+
+    def _retry_wait(
+        self, attempt: int, status: Optional[int], headers: dict[str, str]
+    ) -> float:
+        raw = (headers or {}).get("retry-after")
+        if raw is not None:
+            try:
+                value = float(str(raw).strip())
+                if value >= 0:
+                    return min(value, RETRY_AFTER_MAX)
+            except ValueError:
+                pass
+        base = RETRY_DELAYS[min(attempt, len(RETRY_DELAYS) - 1)]
+        jitter = 1.0 + (self._rand() * 2.0 - 1.0) * RETRY_JITTER
+        return base * jitter
 
     def _ticket_from_response(self, data: dict[str, Any], device_id: str) -> RelayTicket:
         access = str(data.get("access_token") or "")

@@ -6,12 +6,14 @@
 * :func:`request_pairing_code` / :func:`current_pairing_code` / :func:`pairing_service`
   — M2 配对码申领（托盘「配对手机…」用）
 * :func:`allowed_roots` / :func:`root_store` — M3 文件隧道可访问目录（托盘「可访问目录…」用）
+* :func:`list_paired_phones` / :func:`unpair_phone` — M4 已配对手机列表与按手机解绑
 * :func:`resolve_device_relay` — 地址解析（日志/诊断）
 
 M1 的范围（故意不做的见方案 §7.2）：只有一条链路
     手机 → 中继 → 本机 /ws → 后端跑 turn → stream_event 逐字回流
 M2：申领配对码（带 name/platform）
 M3：文件隧道（`relay.http.*` 帧，白名单目录 + Range + 列目录）
+M4：托盘「已配对手机…」列表 + 解除某台手机的配对
 """
 from __future__ import annotations
 
@@ -21,7 +23,13 @@ from typing import Any, Callable, Optional
 
 from . import config as relay_config
 from .connection import RelayWorker
-from .pairing import PairingAuthError, PairingCode, PairingError, PairingService
+from .pairing import (
+    PairedPhone,
+    PairingAuthError,
+    PairingCode,
+    PairingError,
+    PairingService,
+)
 
 log = logging.getLogger("dt.relay")
 
@@ -34,6 +42,7 @@ _last_kwargs: Optional[dict[str, Any]] = None
 _lock = threading.RLock()
 
 __all__ = [
+    "PairedPhone",
     "PairingAuthError",
     "PairingCode",
     "PairingError",
@@ -41,12 +50,14 @@ __all__ = [
     "allowed_roots",
     "current_pairing_code",
     "ensure_worker",
+    "list_paired_phones",
     "pairing_service",
     "request_pairing_code",
     "resolve_device_relay",
     "root_store",
     "start_worker",
     "stop_worker",
+    "unpair_phone",
     "worker_status",
 ]
 
@@ -216,6 +227,19 @@ def current_pairing_code(now: Optional[float] = None) -> Optional[PairingCode]:
     if service is None:
         return None
     return service.current_code(now)
+
+
+# --------------------------------------------------------------------------- #
+# M4 已配对手机列表 / 解绑
+# --------------------------------------------------------------------------- #
+def list_paired_phones() -> list[PairedPhone]:
+    """本机已配对的手机列表（走 ``GET /relay/pairing``）。失败抛 :class:`PairingError`。"""
+    return pairing_service().list_phones()
+
+
+def unpair_phone(phone_id: str) -> dict[str, Any]:
+    """解除某台手机的配对（走 ``DELETE /relay/pairing/{phone_id}``）。失败抛 :class:`PairingError`。"""
+    return pairing_service().unpair_phone(phone_id)
 
 
 # --------------------------------------------------------------------------- #
