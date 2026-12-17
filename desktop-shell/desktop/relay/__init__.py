@@ -28,7 +28,10 @@ log = logging.getLogger("dt.relay")
 _worker: Optional[RelayWorker] = None
 _pairing: Optional[PairingService] = None
 _platform_token_provider: Optional[Callable[[], str]] = None
-_lock = threading.Lock()
+# 最近一次 start_worker 的完整入参（stop 后保留），ensure_worker() 靠它重建 worker
+_last_kwargs: Optional[dict[str, Any]] = None
+# RLock：ensure_worker 持锁时会调 start_worker（同线程重入），仍保证并发只建一个
+_lock = threading.RLock()
 
 __all__ = [
     "PairingAuthError",
@@ -37,6 +40,7 @@ __all__ = [
     "PairingService",
     "allowed_roots",
     "current_pairing_code",
+    "ensure_worker",
     "pairing_service",
     "request_pairing_code",
     "resolve_device_relay",
@@ -70,10 +74,22 @@ def start_worker(
     4001/4003/4008/4029（或测试注入的 STOP）后线程会自己退出，但 ``_worker``
     仍指向那个死对象 —— 旧实现会让入口永远返回死 worker，遥控永久不可用。
     """
-    global _worker, _platform_token_provider
+    global _worker, _platform_token_provider, _last_kwargs
     with _lock:
         if platform_token_provider is not None:
             _platform_token_provider = platform_token_provider
+        provider = _platform_token_provider
+        # 记住完整入参：stop 后 ensure_worker() 用它在同一套配置上重建 worker。
+        # platform_token_provider 存归一化后的值（本次传 None 不能覆盖已保存的）。
+        _last_kwargs = {
+            "port_provider": port_provider,
+            "platform_token_provider": provider,
+            "tickets": tickets,
+            "base_provider": base_provider,
+            "stop_event": stop_event,
+            "loopback_token_provider": loopback_token_provider,
+            "roots_provider": roots_provider,
+        }
         if _worker is not None and _worker.is_alive():
             return _worker
         if _worker is not None:
@@ -85,7 +101,7 @@ def start_worker(
             # 注：旧对象已无引用，stop() 不能再调（会阻塞 join 已结束的线程但无害），略过。
         worker = RelayWorker(
             port_provider=port_provider,
-            platform_token_provider=platform_token_provider,
+            platform_token_provider=provider,
             tickets=tickets,
             base_provider=base_provider,
             stop_event=stop_event,
@@ -98,6 +114,28 @@ def start_worker(
         _pairing_reset_locked()
         log.info("遥控通道已启动：%s", relay_config.describe_device_relay())
         return worker
+
+
+def ensure_worker() -> Optional[RelayWorker]:
+    """保证遥控通道 worker 活着：已死/不存在则按最近一次 ``start_worker`` 的入参重建。
+
+    4003（配对失效）后 worker 线程按 STOP 退出；用户在托盘重新配对成功后调本函数
+    即可恢复连接，不必重启 App。从未成功调用过 ``start_worker``（或地址未配置）时
+    返回 ``None``。并发调用在锁内判活+创建，只会建一个实例。
+    """
+    with _lock:
+        if _worker is not None and _worker.is_alive():
+            return _worker
+        if _last_kwargs is None:
+            return None
+        kwargs = dict(_last_kwargs)
+        # 始终用已保存的平台票源（若本次入参为 None 绝不能把 provider 覆盖成 None）
+        kwargs["platform_token_provider"] = _platform_token_provider
+        try:
+            return start_worker(**kwargs)
+        except Exception:  # noqa: BLE001  托盘/后台调用的兜底，不让异常打断调用方
+            log.warning("重建遥控通道失败", exc_info=True)
+            return None
 
 
 def stop_worker() -> None:
@@ -123,6 +161,8 @@ def worker_status() -> str:
         state = worker.state
         if state.stopped_reason:
             text = f"已停止（{state.stopped_reason}）"
+        elif not worker.is_alive():
+            text = "已停止（线程退出）"
         elif worker.pod:
             text = f"已连接 pod={worker.pod} attempts={state.attempts}"
         else:

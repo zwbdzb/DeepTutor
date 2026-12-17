@@ -43,6 +43,7 @@ import json
 import logging
 import mimetypes
 import os
+import queue
 import re
 import stat
 import threading
@@ -81,6 +82,12 @@ SCOPE_CACHE_TTL = 600.0      # 回落缓存 10 分钟过期
 _MAX_STREAMS = 16            # 本机同时服务的流上限
 _MAX_REQ_BODY_BYTES = 1024 * 1024
 _CANCELLED_EARLY_MAX = 256   # 还没开流就收到 cancel 的 sid 记录上限
+# 等 credit 的空闲上限：必须大于中继的 60s 隧道超时（否则正常慢链路会被误杀），
+# 又要能在断流后把线程收回来（不能永远挂在 _wait_credit 里）。
+STREAM_IDLE_TIMEOUT = 65.0
+# req.body（v1 无上行，只校验后回 err）的有界执行器：读循环里不直接解码/不无限起线程
+_BODY_WORKERS = 4
+_BODY_QUEUE_MAX = 64
 
 _RANGE_RE = re.compile(r"^\s*bytes\s*=\s*(.+)$", re.IGNORECASE)
 
@@ -235,7 +242,9 @@ def split_list_query(path: str) -> tuple[str, bool, bool]:
     if not sep:
         return path, False, False
     params = urllib.parse.parse_qs(query, keep_blank_values=True)
-    if LIST_FLAG not in params and HIDDEN_FLAG not in params:
+    # 只有 __tb_hidden 而没有 __tb_list 时不能把 query 剥掉：那是一个普通文件名，
+    # 剥掉会把请求指向另一个路径（或错误地当成目录请求）。
+    if LIST_FLAG not in params:
         return path, False, False
 
     def _truthy(values: list[str]) -> bool:
@@ -389,19 +398,36 @@ def build_directory_listing(
 
 
 def _clean_headers(headers: dict[str, Any]) -> dict[str, str]:
-    """只放行响应头白名单（小写键），其余一律丢弃。"""
+    """只放行响应头白名单（小写键），其余一律丢弃；值里带控制字符的整条拒绝。"""
     out: dict[str, str] = {}
     for key, value in (headers or {}).items():
         name = str(key).lower()
-        if name in RESPONSE_HEADER_WHITELIST and value is not None:
-            out[name] = str(value)
+        if name not in RESPONSE_HEADER_WHITELIST or value is None:
+            continue
+        text = str(value)
+        # CR/LF/NUL 及其它 C0/DEL：响应头注入（HTTP 响应被中继原样 set 到手机响应里）
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+            log.debug("文件隧道：响应头 %s 含控制字符，已拒绝", name)
+            continue
+        out[name] = text
     return out
 
 
 class _Stream:
-    """一条 ``sid`` 的运行态（credit / 取消标志 / 发送线程）。"""
+    """一条 ``sid`` 的运行态（credit / 取消标志 / 发送线程 / 打开的文件句柄）。"""
 
-    __slots__ = ("sid", "credit", "wake", "cancelled", "done", "thread", "sent", "seq", "method")
+    __slots__ = (
+        "sid",
+        "credit",
+        "wake",
+        "cancelled",
+        "done",
+        "thread",
+        "sent",
+        "seq",
+        "method",
+        "handle",
+    )
 
     def __init__(self, sid: str, method: str) -> None:
         self.sid = sid
@@ -413,6 +439,8 @@ class _Stream:
         self.thread: Optional[threading.Thread] = None
         self.sent = 0
         self.seq = 0
+        # 当前正在读的文件句柄（abort_streams 要能立刻关掉它，释放 Windows 文件锁）
+        self.handle: Any = None
 
 
 # --------------------------------------------------------------------------- #
@@ -432,21 +460,34 @@ class FileTunnel:
         authorizer: Optional[ScopeAuthorizer] = None,
         chunk_size: int = MAX_CHUNK_BYTES,
         clock: Callable[[], float] = time.time,
+        idle_timeout: Optional[float] = None,
     ) -> None:
         self._send = send_to_relay
         self._tickets = tickets
         self._roots_provider = roots_provider or relay_config.resolve_allowed_roots
         self._http_base = http_base_provider or relay_config.resolve_device_relay_http
-        self._stop = stop_event or threading.Event()
+        # 自己的停止事件由 stop() 控制；外部传进来的 stop_event 只监听、永不 set
+        # （worker 的 _stop 是共享的，旧实现 stop() 会把它一起 set 掉，污染重连/重启判断）。
+        self._stop = threading.Event()
+        self._watch_stop = stop_event
         # 硬上限：单块 ≤ 256 KiB（中继按 credit 记账，块大了会 credit_violated）
         self._chunk = max(1, min(int(chunk_size), MAX_CHUNK_BYTES))
         self._clock = clock
+        self._idle_timeout = (
+            STREAM_IDLE_TIMEOUT if idle_timeout is None else float(idle_timeout)
+        )
         self.authorizer = authorizer or ScopeAuthorizer(
             tickets, http_base_provider=lambda: self._http_base()
         )
         self._lock = threading.Lock()
         self._streams: dict[str, _Stream] = {}
         self._cancelled_early: set[str] = set()
+        # abort_streams 清掉 _streams 后，线程对象留一份给 stop() 做有界 join
+        self._aborted_threads: list[threading.Thread] = []
+        self._body_queue: "queue.Queue[tuple[str, dict]]" = queue.Queue(
+            maxsize=_BODY_QUEUE_MAX
+        )
+        self._body_workers_started = False
         self._log_roots()
 
     # -- 生命周期 ---------------------------------------------------------- #
@@ -477,6 +518,42 @@ class FileTunnel:
         except Exception:  # noqa: BLE001
             log.debug("清 scopes 缓存失败（忽略）", exc_info=True)
 
+    def _stopping(self) -> bool:
+        if self._stop.is_set():
+            return True
+        watch = self._watch_stop
+        return watch is not None and watch.is_set()
+
+    @staticmethod
+    def _close_handle(stream: _Stream) -> None:
+        handle, stream.handle = stream.handle, None
+        if handle is not None:
+            try:
+                handle.close()
+            except Exception:  # noqa: BLE001  关句柄失败不影响收尾
+                pass
+
+    def abort_streams(self, reason: str = "") -> None:
+        """中止全部在途流但不停止隧道本身（连接断开/重连前调用）。
+
+        标 cancelled、唤醒等 credit 的线程、立刻清空 ``_streams``（释放槽位）、
+        关闭已打开的文件句柄；**不** set 停止事件，同一对象仍可在下次连接继续用。
+        """
+        with self._lock:
+            streams = list(self._streams.values())
+            self._streams.clear()
+            for stream in streams:
+                stream.cancelled = True
+                stream.wake.set()
+                if stream.thread is not None:
+                    self._aborted_threads.append(stream.thread)
+        for stream in streams:
+            self._close_handle(stream)
+        if streams:
+            log.info(
+                "文件隧道：中止 %d 条在途流 reason=%s（槽位已释放）", len(streams), reason or "-"
+            )
+
     def stop(self, timeout: float = 2.0) -> None:
         """停止全部在途流（退出 / stop_worker 时调用）。"""
         self._stop.set()
@@ -485,11 +562,15 @@ class FileTunnel:
             for stream in streams:
                 stream.cancelled = True
                 stream.wake.set()
-        deadline = time.monotonic() + timeout
+            self._streams.clear()
+            threads = [s.thread for s in streams if s.thread is not None]
+            threads.extend(self._aborted_threads)
+            self._aborted_threads.clear()
         for stream in streams:
-            thread = stream.thread
-            if thread is not None:
-                thread.join(timeout=max(0.0, deadline - time.monotonic()))
+            self._close_handle(stream)
+        deadline = time.monotonic() + timeout
+        for thread in threads:
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
     # -- 帧入口（读循环线程调用，必须立刻返回） ---------------------------- #
     def handle_frame(self, payload: dict) -> bool:
@@ -505,13 +586,9 @@ class FileTunnel:
         elif frame_type == "relay.http.cancel":
             self._on_cancel(sid, str(payload.get("reason") or ""))
         elif frame_type == "relay.http.req.body":
-            # v1 无上行：base64 校验也放到线程里做，别在读循环里解码 341 KiB
-            threading.Thread(
-                target=self._on_request_body,
-                args=(sid, payload),
-                daemon=True,
-                name="dt-tunnel-reqbody",
-            ).start()
+            # v1 无上行：base64 校验也放到有界执行器里做，别在读循环里解码 341 KiB，
+            # 也不为每一帧无限起线程
+            self._submit_request_body(sid, payload)
         else:
             log.debug("文件隧道：忽略未识别的帧 %s", frame_type)
         return True
@@ -575,6 +652,29 @@ class FileTunnel:
             stream.wake.set()
         log.info("文件隧道：收到取消 sid=%s reason=%s —— 立即停止读文件", sid, reason)
 
+    def _submit_request_body(self, sid: str, payload: dict) -> None:
+        with self._lock:
+            if not self._body_workers_started:
+                for idx in range(_BODY_WORKERS):
+                    threading.Thread(
+                        target=self._body_worker,
+                        daemon=True,
+                        name=f"dt-tunnel-reqbody-{idx}",
+                    ).start()
+                self._body_workers_started = True
+        try:
+            self._body_queue.put_nowait((sid, payload))
+        except queue.Full:
+            log.warning("文件隧道：req.body 队列已满，丢弃 sid=%s", sid)
+
+    def _body_worker(self) -> None:
+        while True:
+            sid, payload = self._body_queue.get()
+            try:
+                self._on_request_body(sid, payload)
+            except Exception:  # noqa: BLE001  worker 线程不许死
+                log.exception("文件隧道：处理 req.body 异常 sid=%s", sid)
+
     def _on_request_body(self, sid: str, payload: dict) -> None:
         """v1 明确不做上行：校验 ``bytes`` 自洽后一律回 err（不落盘）。"""
         data_b64 = payload.get("data")
@@ -613,10 +713,17 @@ class FileTunnel:
             # 附录 B：internal_error 的 message 只放异常类型名，不放绝对路径与堆栈
             self._send_err(stream.sid, "internal_error", type(exc).__name__)
         finally:
-            with self._lock:
-                stream.done = True
+            # 所有退出路径（正常结束 / 取消 / 发送失败 / 超时 / 异常）都在这里收尾：
+            # 关句柄 + 从 _streams 移除（释放槽位），保证不会泄漏线程与文件锁
+            self._cleanup_stream(stream)
+
+    def _cleanup_stream(self, stream: _Stream) -> None:
+        self._close_handle(stream)
+        with self._lock:
+            stream.done = True
+            if self._streams.get(stream.sid) is stream:
                 self._streams.pop(stream.sid, None)
-            stream.wake.set()
+        stream.wake.set()
 
     def _serve(self, stream: _Stream, req: dict) -> None:
         sid = stream.sid
@@ -642,11 +749,13 @@ class FileTunnel:
         real = resolve_within_roots(target, roots)
 
         if is_list:
-            self._serve_listing(stream, real, include_hidden)
+            self._serve_listing(stream, real, include_hidden, method)
             return
         self._serve_file(stream, real, method, headers)
 
-    def _serve_listing(self, stream: _Stream, real: str, include_hidden: bool) -> None:
+    def _serve_listing(
+        self, stream: _Stream, real: str, include_hidden: bool, method: str = "GET"
+    ) -> None:
         if not os.path.exists(real):
             raise TunnelError("path_not_found", "path_not_found")
         if not os.path.isdir(real):
@@ -659,11 +768,16 @@ class FileTunnel:
             total,
             "，已截断" if truncated else "",
         )
-        self._send_head(
+        if not self._send_head(
             stream,
             200,
             {"content-type": LIST_CONTENT_TYPE, "content-length": str(len(data))},
-        )
+        ):
+            return
+        if method.upper() == "HEAD":
+            # 与文件 HEAD 一致：头 + 零字节 last:true，目录项只在 GET 时给
+            self._send_last_empty(stream)
+            return
         self._pump_bytes(stream, data)
 
     def _serve_file(
@@ -685,8 +799,8 @@ class FileTunnel:
         size = int(st.st_size)
         if method == "HEAD":
             # HEAD 与 GET 同一条流：200 + 头（content-length）→ 立刻空 body last:true
-            self._send_head(stream, 200, self._file_headers(real, size, st))
-            self._send_last_empty(stream)
+            if self._send_head(stream, 200, self._file_headers(real, size, st)):
+                self._send_last_empty(stream)
             return
 
         range_header = ""
@@ -697,12 +811,12 @@ class FileTunnel:
 
         kind, start, end = parse_range(range_header, size)
         if kind == "unsatisfiable":
-            self._send_head(
+            if self._send_head(
                 stream,
                 416,
                 {"content-range": f"bytes */{size}", "content-length": "0"},
-            )
-            self._send_last_empty(stream)
+            ):
+                self._send_last_empty(stream)
             return
 
         if kind == "partial":
@@ -725,22 +839,26 @@ class FileTunnel:
         except OSError as exc:
             raise TunnelError("internal_error", type(exc).__name__)
 
-        with handle:
-            self._send_head(stream, status, resp_headers)
-            log.info(
-                "文件隧道：sid=%s 发送文件 %s（%d 字节，offset=%d，status=%d）",
-                sid,
-                os.path.basename(real),
-                length,
-                start,
-                status,
-            )
-            self._pump_file(stream, handle, start, length)
+        # 句柄挂在 stream 上：abort_streams / _serve_stream 的 finally 都能关掉它
+        stream.handle = handle
+        if not self._send_head(stream, status, resp_headers):
+            # 头帧没发出去：不再泵 body（credit 从 0 起，泵了也只会等不到 ack 而挂死）
+            log.info("文件隧道：sid=%s 响应头发送失败，中止该流", sid)
+            return
+        log.info(
+            "文件隧道：sid=%s 发送文件 %s（%d 字节，offset=%d，status=%d）",
+            sid,
+            os.path.basename(real),
+            length,
+            start,
+            status,
+        )
+        self._pump_file(stream, handle, start, length)
 
     # -- 发送侧 ------------------------------------------------------------ #
-    def _send_head(self, stream: _Stream, status: int, headers: dict[str, Any]) -> None:
+    def _send_head(self, stream: _Stream, status: int, headers: dict[str, Any]) -> bool:
         stream.seq = 1
-        self._send_json(
+        return self._send_json(
             {
                 "type": "relay.http.res",
                 "sid": stream.sid,
@@ -757,8 +875,9 @@ class FileTunnel:
             return
         try:
             handle.seek(offset)
-        except OSError as exc:
-            self._send_err(stream.sid, "internal_error", type(exc).__name__)
+        except (OSError, ValueError) as exc:
+            if not stream.cancelled:
+                self._send_err(stream.sid, "internal_error", type(exc).__name__)
             return
         remaining = length
         while remaining > 0:
@@ -773,7 +892,9 @@ class FileTunnel:
                 continue
             try:
                 chunk = handle.read(take)
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
+                if stream.cancelled:
+                    return  # abort_streams 关掉了句柄：安静退出
                 log.warning("文件隧道：sid=%s 读文件失败（%s）", stream.sid, type(exc).__name__)
                 self._send_err(stream.sid, "internal_error", type(exc).__name__)
                 return
@@ -814,14 +935,16 @@ class FileTunnel:
                 return
 
     def _wait_credit(self, stream: _Stream, remaining: int) -> bool:
-        """等到 credit > 0 才返回 True；被取消/停止返回 False。
+        """等到 credit > 0 才返回 True；被取消/停止/空闲超时返回 False。
 
         这就是"发 256 KiB → 等 ack → 再发"的那个「等」：日志里会看到一条
-        「暂停发送，等待 relay.http.ack」。
+        「暂停发送，等待 relay.http.ack」。最多等 ``STREAM_IDLE_TIMEOUT``（默认 65s，
+        必须大于中继 60s 隧道超时），超时后返回 False 让调用方走清理，不能永久挂起。
         """
         logged_wait = False
+        wait_started = time.monotonic()
         while True:
-            if self._stop.is_set():
+            if self._stopping():
                 log.info("文件隧道：收到停止信号，终止 sid=%s（已发 %d 字节）", stream.sid, stream.sent)
                 return False
             with self._lock:
@@ -844,7 +967,19 @@ class FileTunnel:
                     remaining,
                 )
                 logged_wait = True
-            stream.wake.wait(0.2)
+            elapsed = time.monotonic() - wait_started
+            if elapsed >= self._idle_timeout:
+                log.warning(
+                    "文件隧道：sid=%s 等待 relay.http.ack 空闲超时（%.1fs），终止发送"
+                    "（已发 %d 字节，剩余 %d）",
+                    stream.sid,
+                    elapsed,
+                    stream.sent,
+                    remaining,
+                )
+                return False
+            wait_slice = min(0.2, max(0.0, self._idle_timeout - elapsed))
+            stream.wake.wait(wait_slice)
             stream.wake.clear()
 
     def _send_chunk(
@@ -923,6 +1058,7 @@ __all__ = [
     "HTTP_NAMESPACE",
     "MAX_CHUNK_BYTES",
     "RESPONSE_HEADER_WHITELIST",
+    "STREAM_IDLE_TIMEOUT",
     "ScopeAuthorizer",
     "TunnelError",
     "build_directory_listing",

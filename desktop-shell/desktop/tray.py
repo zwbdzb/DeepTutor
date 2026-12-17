@@ -89,9 +89,13 @@ class SystemTray:
         self._on_quit = on_quit
         self._icon = None            # pystray.Icon
         self._exiting = False
+        self._stop_event = threading.Event()  # 退出信号（刷新线程等复用）
         self._mac_delegate = None    # TrayAppDelegate 实例（防释放）
         self._mac_observer = None    # (notification center, token)
         self._win_hook = None        # (form, FormClosing handler)
+        self._phones_cache: list = []
+        self._phones_loaded = False
+        self._phones_error = ""
 
     # -- lifecycle ------------------------------------------------------- #
     def start(self) -> None:
@@ -117,7 +121,7 @@ class SystemTray:
                 icon_image,
                 APP_NAME,
                 menu=pystray.Menu(
-                    pystray.MenuItem("打开", self.show, default=True),
+                    pystray.MenuItem("打开", self._on_open, default=True),
                     pystray.Menu.SEPARATOR,
                     # M2：配对码出口（点击现领新码并弹框展示，不能只打日志）
                     pystray.MenuItem("配对手机…", self._pair_phone),
@@ -150,6 +154,16 @@ class SystemTray:
         except Exception:  # noqa: BLE001
             log.exception("could not show system tray icon")
 
+    def _on_open(self, icon=None, item=None) -> None:
+        """托盘「打开」：显示窗口，并顺带机会性拉起已停止的遥控 worker。"""
+        self.show()
+        try:
+            from desktop import relay as relay_agent
+
+            relay_agent.ensure_worker()
+        except Exception as exc:  # noqa: BLE001  机会性检查，失败不影响打开窗口
+            log.warning("托盘打开时检查遥控通道失败：%s: %s", type(exc).__name__, exc)
+
     # -- window events --------------------------------------------------- #
     def _can_restore(self) -> bool:
         """托盘当前是否真能把窗口叫回来（决定关窗是隐藏还是退出）。"""
@@ -178,10 +192,12 @@ class SystemTray:
         self._exiting = True
 
     def quit(self) -> None:
+        self._stop_event.set()
         self.allow_exit()
         self._on_quit()
 
     def stop(self) -> None:
+        self._stop_event.set()
         self.allow_exit()
         icon, self._icon = self._icon, None
         observer, self._mac_observer = self._mac_observer, None
@@ -242,6 +258,12 @@ class SystemTray:
 
         remaining = max(1, int(code.remaining()))
         minutes, seconds = divmod(remaining, 60)
+        # 配对成功后浏览器端已重新写入 relay_pair：若旧 worker 因 4003 已 STOP 退出，
+        # 这里把它拉起来（否则用户只能重启 App 才会重新连上中继）。
+        try:
+            relay_agent.ensure_worker()
+        except Exception as exc:  # noqa: BLE001  拉不起来不打扰用户，配对码照常展示
+            log.warning("配对成功后拉起遥控通道失败：%s: %s", type(exc).__name__, exc)
         log.info(
             "托盘已展示配对码 device=%s 剩余 %ds",
             code.device_id or "-",

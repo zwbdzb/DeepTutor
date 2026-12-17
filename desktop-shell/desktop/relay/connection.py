@@ -39,6 +39,8 @@ NAMESPACE = "relay."
 # 发送队列上限：中继慢的时候宁可丢最旧的帧，也不要让内存无界增长。
 # 丢帧不会丢语义 —— 手机重连后会带 after_seq 让后端从 turn_events 重放。
 _OUTBOX_MAX = 512
+# 不可丢弃帧（文件隧道 head/body/err 等）在队列满时的最长阻塞入队时间
+_OUTBOX_PUT_TIMEOUT = 5.0
 
 
 class CloseAction(str, Enum):
@@ -211,22 +213,42 @@ class RelayConnection:
         self.conn_id = ""
 
     # -- 供 bridge / worker 调用的发送口 ----------------------------------- #
-    def send_frame(self, text: str) -> bool:
-        """把一帧文本放进发送队列（非阻塞）。未连接时返回 False。"""
+    def send_frame(self, text: str, *, droppable: bool = True) -> bool:
+        """把一帧文本放进发送队列。未连接时返回 False。
+
+        ``droppable=True``（业务/控制帧）：队列满时丢最旧一帧再塞最新，**塞成功
+        返回 True**（旧实现塞成功后仍返回 False，让调用方误判为发送失败）。
+        ``droppable=False``（文件隧道帧）：绝不能静默丢——队列满时带超时阻塞
+        ``put``（最多 5s），仍失败才返回 False，让该流明确中止/报错。
+        """
         if self._ws is None:
             return False
+        if droppable:
+            try:
+                self._outbox.put_nowait(text)
+                return True
+            except queue.Full:
+                # 慢消费者：丢掉最旧的一帧，把最新的塞进去。语义上安全——手机靠
+                # after_seq 重放，不靠"桌面保证每一帧都送达"。
+                try:
+                    self._outbox.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    self._outbox.put_nowait(text)
+                    log.debug("relay 发送队列已满，丢弃最旧一帧后已塞入最新帧")
+                    return True
+                except queue.Full:
+                    log.debug("relay 发送队列已满且塞入最新帧失败")
+                    return False
         try:
-            self._outbox.put_nowait(text)
+            self._outbox.put(text, timeout=_OUTBOX_PUT_TIMEOUT)
             return True
         except queue.Full:
-            # 慢消费者：丢掉最旧的一帧，把最新的塞进去。语义上安全——手机靠
-            # after_seq 重放，不靠"桌面保证每一帧都送达"。
-            try:
-                self._outbox.get_nowait()
-                self._outbox.put_nowait(text)
-            except (queue.Empty, queue.Full):
-                pass
-            log.debug("relay 发送队列已满，丢弃最旧一帧")
+            log.warning(
+                "relay 发送队列已满，不可丢弃帧等待 %.1fs 仍未入队，判为失败",
+                _OUTBOX_PUT_TIMEOUT,
+            )
             return False
 
     def stop(self) -> None:
@@ -534,9 +556,10 @@ class RelayWorker:
             on_business_frame=self._on_relay_frame,
             on_tunnel_frame=self._on_tunnel_frame,
         )
-        # M3 文件隧道：复用同一条 /ws/device 连接与同一份票管理器（同一份单飞闸门）
+        # M3 文件隧道：复用同一条 /ws/device 连接与同一份票管理器（同一份单飞闸门）。
+        # 隧道帧走 droppable=False（队列满时阻塞入队而不是被丢弃，避免 seq_gap / 等 60s）。
         self._tunnel = FileTunnel(
-            send_to_relay=self._connection.send_frame,
+            send_to_relay=self._send_tunnel_frame,
             tickets=self._tickets,
             roots_provider=roots_provider,
             stop_event=self._stop,
@@ -597,6 +620,10 @@ class RelayWorker:
     def tunnel(self) -> FileTunnel:
         return self._tunnel
 
+    def _send_tunnel_frame(self, text: str) -> bool:
+        """文件隧道帧的发送口：不可丢弃语义（队列满时阻塞等待而非静默丢帧）。"""
+        return self._connection.send_frame(text, droppable=False)
+
     # -- 内部 -------------------------------------------------------------- #
     def _on_relay_frame(self, raw: str) -> None:
         """中继 → 本机 /ws。业务帧原样交给 bridge（它只补/校验 protocol_version）。"""
@@ -626,6 +653,16 @@ class RelayWorker:
             self.state.attempts += 1
             if info.hello_seen:
                 self.state.connected_once = True
+
+            # 无论接下来是 STOP / RECONNECT_NOW / BACKOFF，这条 WS 都已经结束了：
+            # 中继的 relay.http.cancel 不会再到，在途文件流必须立刻中止并释放槽位，
+            # 否则线程永远卡在等 ack，约 16 次后 too_many_streams 永久不可用。
+            try:
+                self._tunnel.abort_streams(
+                    f"connection_closed:{info.code if info.code is not None else 'eof'}"
+                )
+            except Exception:  # noqa: BLE001  收尾路径不许抛
+                log.debug("中止文件流异常（忽略）", exc_info=True)
 
             action = plan_for_close(info.code)
             if action is CloseAction.STOP:

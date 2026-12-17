@@ -78,14 +78,20 @@ def machine_name() -> str:
 def sanitize_for_log(value: Any, limit: int = 128) -> str:
     """把任意值压成**单行**且不含控制字符的文本（只用于日志，不用于发给中继的原值）。
 
-    ``\\r`` / ``\\n`` / 其它 C0 控制字符与 DEL 一律替换成空格：否则一条 INFO 会被
+    ``\\r`` / ``\\n`` / 其它 C0 控制字符、DEL、C1 控制字符（``\\x80-\\x9f``）以及
+    Unicode 行分隔符 ``\\u2028`` / ``\\u2029`` 一律替换成空格：否则一条 INFO 会被
     拆成多行，攻击者（或一台机器名被改过的电脑）可以伪造出第二条日志。
     """
     text = str(value if value is not None else "")
     out: list[str] = []
     for ch in text:
         code = ord(ch)
-        if ch in "\r\n" or code < 0x20 or code == 0x7F:
+        if (
+            ch in "\r\n\u2028\u2029"
+            or code < 0x20
+            or code == 0x7F
+            or 0x80 <= code <= 0x9F
+        ):
             out.append(" ")
         else:
             out.append(ch)
