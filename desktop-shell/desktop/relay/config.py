@@ -14,7 +14,8 @@
    不散落魔法数字。
 
 配置优先级（高 → 低）：环境变量 ``DEVICE_RELAY_BASE`` > ``endpoints.json`` 的
-``device_relay_base`` > 未配置（遥控通道不启用，只打一条日志，不弹窗）。
+``device_relay_base`` > 内置生产域名 ``DEFAULT_DEVICE_RELAY_BASE``（见
+``desktop/auth/config.py``）；显式把地址设成空串时遥控通道才不启用。
 """
 from __future__ import annotations
 

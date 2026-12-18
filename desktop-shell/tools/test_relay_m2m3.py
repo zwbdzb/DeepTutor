@@ -598,15 +598,33 @@ def test_pairing_uses_device_relay_http_base() -> None:
         service.request_code()
         assert urls == ["https://relay.example.test/relay/pairing"], urls
 
-        # 未配置地址：不发请求，直接报 device_relay_unset
+        # 未配置环境变量/endpoints.json：回落到内置生产域名（wss → https 同 host）
         os.environ.pop("DEVICE_RELAY_BASE", None)
-        service2 = PairingService(tickets=StubTickets(), post=fake_post)
+        assert (
+            relay_config.resolve_device_relay_http()
+            == "https://thinkbuddy-relay.hanyoai.com"
+        ), relay_config.resolve_device_relay_http()
+        service_default = PairingService(
+            tickets=StubTickets(),
+            post=fake_post,
+            sleep=lambda _s: None,
+        )
+        service_default.request_code()
+        assert urls[-1] == "https://thinkbuddy-relay.hanyoai.com/relay/pairing", urls
+
+        # 地址显式为空（provider 返回空串）：不发请求，直接报 device_relay_unset
+        service2 = PairingService(
+            tickets=StubTickets(),
+            post=fake_post,
+            http_base_provider=lambda: "",
+            sleep=lambda _s: None,
+        )
         try:
             service2.request_code()
         except PairingError as exc:
             assert exc.code == "device_relay_unset"
         else:
-            raise AssertionError("未配置 device_relay_base 应抛 PairingError")
+            raise AssertionError("device_relay_base 为空应抛 PairingError")
     finally:
         if saved is None:
             os.environ.pop("DEVICE_RELAY_BASE", None)

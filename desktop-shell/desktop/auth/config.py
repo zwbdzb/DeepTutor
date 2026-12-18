@@ -85,6 +85,9 @@ _CONFIG_KEYS = (*_TOKENGINE_ENDPOINT_KEYS, "api_base")
 #   * 本节的 device_relay_base（本机 ⇄ 遥控中继，WS 基址，不带路径）
 DEVICE_RELAY_KEY = "device_relay_base"
 DEVICE_RELAY_ENV = "DEVICE_RELAY_BASE"
+# 内置兜底域名（与主站/认证一样指向生产地址）：打包分发的客户端不写任何配置
+# 也能直接连线上中继；本地联调/换环境用环境变量或 endpoints.json 覆盖。
+DEFAULT_DEVICE_RELAY_BASE = "wss://thinkbuddy-relay.hanyoai.com"
 # 只用于读 endpoints.json 的那一个键；**不要**并进 _TOKENGINE_ENDPOINT_KEYS
 # （那条链会被 explicit_overrides / 账号 payload 复用，并进 = 串通道）。
 _DEVICE_ENDPOINT_KEYS = (DEVICE_RELAY_KEY,)
@@ -381,17 +384,18 @@ _WS_SCHEME_OF = {"http": "ws", "https": "wss", "ws": "ws", "wss": "wss"}
 
 
 def device_relay_base(root: Optional[Path] = None) -> str:
-    """设备中继的**原始**配置值（未规整），未配置返回空串。
+    """设备中继的**原始**配置值（未规整），未配置时回落到内置生产域名。
 
     优先级：``DEVICE_RELAY_BASE`` 环境变量 > ``endpoints.json`` 的
-    ``device_relay_base`` > 空串。刻意**不**提供内置默认域名：写死一个没人验证过的
-    域名，只会在每台机器上制造一条看不懂的 DNS 失败日志。
+    ``device_relay_base`` > :data:`DEFAULT_DEVICE_RELAY_BASE`。内置默认值与
+    ``DEFAULT_API_BASE`` 同理：这是运行时读取，打包时设置环境变量不会烘焙进 exe，
+    要改「分发默认值」只能改这个兜底常量。
     """
     env_value = (os.environ.get(DEVICE_RELAY_ENV) or "").strip()
     if env_value:
         return env_value
     file_over = _read_endpoints_file(root, _DEVICE_ENDPOINT_KEYS)
-    return (file_over.get(DEVICE_RELAY_KEY) or "").strip()
+    return (file_over.get(DEVICE_RELAY_KEY) or DEFAULT_DEVICE_RELAY_BASE).strip()
 
 
 def _device_relay_parts(value: str) -> tuple[str, str]:
