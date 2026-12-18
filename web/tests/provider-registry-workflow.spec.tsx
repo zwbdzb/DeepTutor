@@ -778,6 +778,32 @@ it.each([
   expect(screen.getByRole("button", { name: "Add selected models" })).toBeDisabled();
 });
 
+it("lists only models tagged for the selected voice service when discovery carries model types", () => {
+  live.connections = [{
+    ...xai(),
+    service_overrides: { tts: { enabled: true }, stt: { enabled: true } },
+    discovery: {
+      status: "connected",
+      models: [
+        { id: "qwen3-asr-1.7b", services: ["stt"] },
+        { id: "qwen3-tts-12hz-0.6b-customvoice", services: ["tts"] },
+        { id: "deepseek-chat", services: ["llm"] },
+      ],
+    },
+  }];
+  render(<Harness page="voice" />);
+  fireEvent.click(screen.getByRole("button", { name: "Add model" }));
+  fireEvent.change(screen.getByLabelText("Configured provider"), { target: { value: "connection:x" } });
+  expect(screen.getByRole("checkbox", { name: "qwen3-tts-12hz-0.6b-customvoice" })).toBeTruthy();
+  expect(screen.queryByRole("checkbox", { name: "qwen3-asr-1.7b" })).toBeNull();
+  expect(screen.queryByRole("checkbox", { name: "deepseek-chat" })).toBeNull();
+  fireEvent.change(screen.getByLabelText("Model type"), { target: { value: "stt" } });
+  fireEvent.change(screen.getByLabelText("Configured provider"), { target: { value: "connection:x" } });
+  expect(screen.getByRole("checkbox", { name: "qwen3-asr-1.7b" })).toBeTruthy();
+  expect(screen.queryByRole("checkbox", { name: "qwen3-tts-12hz-0.6b-customvoice" })).toBeNull();
+  expect(screen.queryByRole("checkbox", { name: "deepseek-chat" })).toBeNull();
+});
+
 it("fetches models, clears selection and prevents duplicates after reopening import", async () => {
   mocks.fetch.mockResolvedValue({ ok: true, json: async () => ({ status: "connected", models: [{ id: "new-a", services: ["llm"] }, { id: "new-b", services: ["llm"] }] }) });
   render(<Harness page="llm" />);

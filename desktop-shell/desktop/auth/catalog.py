@@ -81,6 +81,12 @@ def _load_catalog(path: Path) -> dict[str, Any]:
     return _default_catalog()
 
 
+def _is_qwen3_customvoice(name: str) -> bool:
+    """Qwen3-TTS CustomVoice IDs across platform aliases and size revisions."""
+    base = str(name or "").strip().rstrip("/").rsplit("/", 1)[-1].lower()
+    return base.startswith("qwen3-tts") and "customvoice" in base
+
+
 def _model_entries(
     entries: "list[dict[str, Any]] | list[str]",
     prefix: str = "llm",
@@ -116,8 +122,7 @@ def _model_entries(
         if isinstance(model_type, int) and not isinstance(model_type, bool):
             row["model_type"] = model_type
         row.update((previous or {}).get(name, {}))
-        if (prefix == "tts" and name == "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
-                and not row.get("voice")):
+        if prefix == "tts" and _is_qwen3_customvoice(name) and not row.get("voice"):
             # 登录导入时直接保存默认音色，无需进入设置页生成草稿。
             row["voice"] = "Eric"
         if model_context_windows is not None:

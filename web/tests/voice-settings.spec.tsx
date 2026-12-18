@@ -87,6 +87,21 @@ function fixture(): Catalog {
       },
     ],
   }
+  services.stt = {
+    active_profile_id: 's',
+    active_model_id: 'asr',
+    profiles: [
+      {
+        id: 's',
+        name: 'Transcribe',
+        binding: 'openai',
+        api_key: '***',
+        base_url: '',
+        api_version: '',
+        models: [{ id: 'asr', name: 'Draft transcript', model: 'qwen3-asr-1.7b' }],
+      },
+    ],
+  }
   return { version: 1, services, connections: [] }
 }
 function Harness({ workspace = false, timeout }: { workspace?: boolean; timeout?: string }) {
@@ -192,6 +207,20 @@ it('shows the Qwen-Audio voice, regional guidance and documentation for the sele
   expect(screen.getByText(preset.configuration_note)).toBeTruthy()
   expect(screen.getByRole('link', { name: 'Provider voice documentation' })).toHaveAttribute('href', preset.docs_url)
   expect(screen.getByText(/Fetching the model list does not test speech synthesis/)).toBeTruthy()
+})
+
+it('switches the detail pane when filtering voice models between TTS and STT', () => {
+  render(<Harness workspace />)
+  const filter = screen.getByRole('combobox', { name: 'Filter model type' })
+  expect(screen.getByRole('heading', { name: 'Old' })).toBeTruthy()
+  fireEvent.change(filter, { target: { value: 'stt' } })
+  expect(screen.getByRole('heading', { name: 'Draft transcript' })).toBeTruthy()
+  expect(screen.queryByRole('heading', { name: 'Old' })).toBeNull()
+  expect(new URLSearchParams(window.location.search).get('profile')).toBe('s')
+  fireEvent.change(filter, { target: { value: 'tts' } })
+  expect(screen.getByRole('heading', { name: 'Old' })).toBeTruthy()
+  expect(screen.queryByRole('heading', { name: 'Draft transcript' })).toBeNull()
+  expect(new URLSearchParams(window.location.search).get('profile')).toBe('p')
 })
 
 it('switching model preserves an explicit voice without substituting a static voice', async () => {

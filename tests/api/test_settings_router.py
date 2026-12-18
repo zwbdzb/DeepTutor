@@ -1594,6 +1594,8 @@ async def test_fetch_models_filters_by_model_type(monkeypatch: pytest.MonkeyPatc
             {"id": "veo-video", "name": "veo-video", "model_type": 3},
             {"id": "bge-reranker", "name": "bge-reranker", "model_type": 4},
             {"id": "text-embedding-3", "name": "text-embedding-3", "model_type": 5},
+            {"id": "qwen3-asr-1.7b", "name": "qwen3-asr-1.7b", "model_type": 6},
+            {"id": "qwen3-tts-12hz-0.6b-customvoice", "name": "qwen3-tts-12hz-0.6b-customvoice", "model_type": 7},
             {"id": "legacy-model", "name": "legacy-model"},  # untyped → kept
         ]
 
@@ -1624,6 +1626,26 @@ async def test_fetch_models_filters_by_model_type(monkeypatch: pytest.MonkeyPatc
     )
     assert [item["id"] for item in imagegen_response["models"]] == [
         "flux-image",
+        "legacy-model",
+    ]
+
+    stt_response = await settings_router.fetch_models_from_provider(
+        settings_router.FetchModelsPayload(
+            base_url="https://tokengine.example/v1", service="stt"
+        )
+    )
+    assert [item["id"] for item in stt_response["models"]] == [
+        "qwen3-asr-1.7b",
+        "legacy-model",
+    ]
+
+    tts_response = await settings_router.fetch_models_from_provider(
+        settings_router.FetchModelsPayload(
+            base_url="https://tokengine.example/v1", service="tts"
+        )
+    )
+    assert [item["id"] for item in tts_response["models"]] == [
+        "qwen3-tts-12hz-0.6b-customvoice",
         "legacy-model",
     ]
 

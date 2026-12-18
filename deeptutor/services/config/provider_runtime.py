@@ -1379,10 +1379,17 @@ def resolve_tts_runtime_config(
     api_key = _as_str((profile or {}).get("api_key"))
     if not api_key and spec.is_local:
         api_key = "sk-no-key-required"
-    from deeptutor.services.voice.options import voice_model_options
+    from deeptutor.services.voice.options import (
+        QWEN3_TTS_CUSTOMVOICE_DEFAULT_VOICE,
+        is_qwen3_customvoice,
+        voice_model_options,
+    )
 
     options = voice_model_options(provider, "tts", resolved_model)
     voice = _as_str((model or {}).get("voice"))
+    if not voice and is_qwen3_customvoice(resolved_model):
+        # CustomVoice models default to Eric when no voice was stored.
+        voice = QWEN3_TTS_CUSTOMVOICE_DEFAULT_VOICE
     response_format = _as_str((model or {}).get("response_format")) or options["formats"][0]
     raw_speed = (model or {}).get("speed")
     speed = _coerce_optional_float(raw_speed)

@@ -14,12 +14,32 @@ from deeptutor.services.llm.minimax_models import prioritize_model_names
 from deeptutor.services.llm.utils import build_auth_headers, collect_model_names
 
 
+# Tokengine-style gateways tag each model with a numeric ``model_type``.
+# Type 4 marks rerank models, which no DeepTutor service serves; keeping the
+# label makes them positively classified so pickers can exclude them.
+MODEL_TYPE_SERVICES: dict[int, tuple[str, ...]] = {
+    1: ("llm",),
+    2: ("imagegen",),
+    3: ("videogen",),
+    4: ("rerank",),
+    5: ("embedding",),
+    6: ("stt",),
+    7: ("tts",),
+}
+
+
 def model_services(item: dict) -> list[str]:
     """Classify explicit metadata, never a model name or a vision input alone.
 
-    Sources: OpenRouter /models architecture; Aliyun /api/v1/models capabilities.
-    This describes model types, not protocol compatibility or account access.
+    Sources: OpenRouter /models architecture; Aliyun /api/v1/models capabilities;
+    Tokengine-style ``model_type`` tags. This describes model types, not
+    protocol compatibility or account access.
     """
+    model_type = item.get("model_type")
+    if isinstance(model_type, int) and not isinstance(model_type, bool):
+        mapped = MODEL_TYPE_SERVICES.get(model_type)
+        if mapped is not None:
+            return list(mapped)
     detected = set()
 
     def values(value):
@@ -78,7 +98,7 @@ def detect_capabilities(items: list) -> list[dict]:
         if not isinstance(item, dict):
             continue
         services = model_services(item)
-        detected.update(services)
+        detected.update(service for service in services if service != "rerank")
         if {"tts", "stt"} & set(services):
             detected.add("voice")
         if {"imagegen", "videogen"} & set(services):
@@ -329,11 +349,22 @@ async def probe_provider(
             else:
                 warning = "partial_models"
             models = {}
+            # A listing that tags models at all is treated authoritatively:
+            # untagged models fall back to chat, matching the desktop catalog
+            # split. Plain OpenAI-compatible listings stay unclassified.
+            typed_listing = any(
+                isinstance(item, dict)
+                and isinstance(item.get("model_type"), int)
+                and not isinstance(item.get("model_type"), bool)
+                for item in all_items
+            )
             for item in all_items:
                 names = collect_model_names([item])
                 for name in names:
                     entry: dict[str, Any] = {"id": name}
                     kinds = model_services(item) if isinstance(item, dict) else []
+                    if not kinds and typed_listing:
+                        kinds = ["llm"]
                     if kinds:
                         entry["services"] = kinds
                     models[name] = entry

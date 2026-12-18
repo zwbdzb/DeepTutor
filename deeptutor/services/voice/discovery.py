@@ -18,6 +18,10 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from deeptutor.services.config.provider_runtime import resolve_tts_runtime_config
+from deeptutor.services.voice.options import (
+    QWEN3_TTS_CUSTOMVOICE_DEFAULT_VOICE,
+    is_qwen3_customvoice,
+)
 
 
 class VoiceDiscoveryError(ValueError):
@@ -47,12 +51,11 @@ QWEN3_TTS_CUSTOMVOICE_LABELS = {
     "Ono_Anna": "Ono_Anna（俏皮的日语女声，轻盈灵动）",
     "Sohee": "Sohee（温暖、情感丰富的韩语女声）",
 }
-QWEN3_TTS_CUSTOMVOICE_DEFAULT_VOICE = "Eric"
 
 
 def _qwen3_customvoice_result(model: str) -> dict | None:
-    """Return the local CustomVoice catalog for the exact Qwen3-TTS model."""
-    if model.strip() != QWEN3_TTS_CUSTOMVOICE_MODEL:
+    """Return the local CustomVoice catalog for a Qwen3-TTS CustomVoice model."""
+    if not is_qwen3_customvoice(model):
         return None
     return {
         "status": "ready",
