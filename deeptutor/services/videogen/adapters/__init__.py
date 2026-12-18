@@ -9,6 +9,7 @@ providers by adding new keys here.
 from __future__ import annotations
 
 from deeptutor.services.generation_http import GenerationProviderError
+from deeptutor.services.videogen.adapters.agnes import AgnesVideogenAdapter
 from deeptutor.services.videogen.adapters.async_task import AsyncTaskVideogenAdapter
 from deeptutor.services.videogen.adapters.dashscope import DashScopeVideogenAdapter
 from deeptutor.services.videogen.adapters.xai import XaiVideogenAdapter
@@ -18,6 +19,7 @@ VIDEOGEN_ADAPTERS: dict[str, BaseVideogenAdapter] = {
     "async_task": AsyncTaskVideogenAdapter(),
     "dashscope": DashScopeVideogenAdapter(),
     "xai": XaiVideogenAdapter(),
+    "agnes": AgnesVideogenAdapter(),
 }
 
 
@@ -32,4 +34,5 @@ __all__ = [
     "VIDEOGEN_ADAPTERS",
     "get_videogen_adapter",
     "DashScopeVideogenAdapter",
+    "AgnesVideogenAdapter",
 ]
