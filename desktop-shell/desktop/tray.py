@@ -51,6 +51,119 @@ def _menu_label(path: str, limit: int = 48) -> str:
 SHOW_NOTIFICATION = "com.thinkbuddy.desktop.show-window"
 
 
+def _harden_pystray_win32() -> None:
+    """修正 pystray win32 后端的两个缺陷（只影响本进程的托盘线程）。
+
+    背景（2026-12-21 实测，150% 缩放下"托盘菜单能弹出但点什么都没反应"）：
+
+    1. **托盘窗口 DPI 上下文不一致**。右键菜单由 ``TrackPopupMenuEx`` 弹出，
+       owner 窗口是 pystray 偷偷建的隐藏窗口 ``_menu_hwnd``。若该窗口的 DPI
+       上下文与显示器/菜单窗口不一致（实测打包版里 ``_menu_hwnd`` 是 96 DPI
+       unaware，菜单窗口是 144），系统按 owner 的坐标体系做命中测试，鼠标永远
+       "点不到"菜单项：悬停不展开子菜单、点击只关菜单不触发回调。受控实验
+       （system-aware 进程里第二个窗口用 unaware 上下文创建）稳定复现。
+       修复：每次创建托盘窗口前都显式设置 ``PER_MONITOR_AWARE_V2``，保证图标
+       窗口与菜单 owner 窗口处于同一上下文（跟随所在显示器 DPI）。
+
+    2. **后台线程 ``update_menu()`` 会 ``DestroyMenu`` 正在显示的菜单**。
+       实测菜单显示期间被后台线程重建后，菜单窗口还在但项数变 0，同样表现
+       为点不动。修复：所有菜单重建都投递到托盘线程执行；菜单弹出期间
+       （``TrackPopupMenuEx`` 阻塞期间）延迟到菜单关闭后再重建。
+
+    旧系统没有 ``SetThreadDpiAwarenessContext`` 时只做第 2 条（旧系统没有
+    每显示器 DPI，不存在第 1 条问题）。
+    """
+    import ctypes
+
+    import pystray._win32 as w32
+
+    if getattr(w32, "_dt_hardened", False):
+        return
+    if not all(
+        callable(getattr(w32.Icon, name, None))
+        for name in ("_run", "_create_window", "_update_menu", "_on_notify")
+    ):
+        # 未知 pystray 版本：不碰内部实现，保持原行为
+        return
+
+    u32 = ctypes.windll.user32
+    set_thread_ctx = getattr(u32, "SetThreadDpiAwarenessContext", None)
+    PMV2 = ctypes.c_void_p(-4 & 0xFFFFFFFFFFFFFFFF)  # PER_MONITOR_AWARE_V2
+
+    def _force_pmv2() -> None:
+        if set_thread_ctx is None:
+            return
+        try:
+            set_thread_ctx.argtypes = [ctypes.c_void_p]
+            set_thread_ctx.restype = ctypes.c_void_p
+            set_thread_ctx(PMV2)
+        except Exception:  # noqa: BLE001  失败保持原上下文，不影响启动
+            pass
+
+    _pwin32 = w32.win32
+    WM_DT_REFRESH_MENU = 0x8000 + 0x51  # 私有消息：请托盘线程重建菜单
+
+    orig_run = w32.Icon._run
+    orig_create_window = w32.Icon._create_window
+    orig_update_menu = w32.Icon._update_menu
+    orig_on_notify = w32.Icon._on_notify
+
+    def _apply_update(icon) -> None:
+        if getattr(icon, "_dt_menu_open", False):
+            icon._dt_update_pending = True
+            return
+        orig_update_menu(icon)
+
+    def _run(self):
+        # 托盘线程初始化：记录线程归属、登记私有刷新消息
+        self._dt_tray_thread = threading.current_thread()
+        self._dt_menu_open = False
+        self._dt_update_pending = False
+
+        def _on_refresh_request(wparam, lparam):
+            _apply_update(self)
+            return 0
+
+        self._message_handlers[WM_DT_REFRESH_MENU] = _on_refresh_request
+        return orig_run(self)
+
+    def _create_window(self, atom):
+        # 每次建窗口前强制 PMv2：图标窗口与菜单 owner 窗口必须同上下文
+        _force_pmv2()
+        return orig_create_window(self, atom)
+
+    def _update_menu(self):
+        tray_thread = getattr(self, "_dt_tray_thread", None)
+        if tray_thread is None or threading.current_thread() is tray_thread:
+            _apply_update(self)
+            return
+        # 其它线程（配对手机刷新等）只投递请求，由托盘线程在安全时机重建
+        hwnd = getattr(self, "_hwnd", None)
+        if not hwnd or not _pwin32.PostMessage(hwnd, WM_DT_REFRESH_MENU, 0, 0):
+            _apply_update(self)
+
+    def _on_notify(self, wparam, lparam):
+        if lparam != _pwin32.WM_RBUTTONUP:
+            return orig_on_notify(self, wparam, lparam)
+        self._dt_menu_open = True
+        try:
+            return orig_on_notify(self, wparam, lparam)
+        finally:
+            self._dt_menu_open = False
+            if getattr(self, "_dt_update_pending", False):
+                self._dt_update_pending = False
+                try:
+                    orig_update_menu(self)
+                except Exception:  # noqa: BLE001  更新失败不影响托盘
+                    self._log.debug("菜单延迟重建失败（忽略）", exc_info=True)
+
+    w32.Icon._run = _run
+    w32.Icon._create_window = _create_window
+    w32.Icon._update_menu = _update_menu
+    w32.Icon._on_notify = _on_notify
+    w32._dt_hardened = True
+
+
 if sys.platform == "darwin":
     import AppKit
     import Foundation
@@ -105,6 +218,9 @@ class SystemTray:
         try:
             from PIL import Image
             import pystray
+
+            if sys.platform == "win32":
+                _harden_pystray_win32()
 
             # 优先从 EXE_DIR/assets/（Inno 安装器维护的稳定路径，升级时最可靠）
             # 读图标；fallback 到 APP_DIR（PyInstaller onefile 临时解压目录）。
