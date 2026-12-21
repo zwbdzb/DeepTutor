@@ -59,6 +59,7 @@ from desktop.native_menu_backend import (
 )
 from desktop.process import DEFAULT_FRONTEND_PORT, DeepTutorProcess
 from desktop import relay as relay_agent
+from desktop.relay.pairing import sanitize_for_log as _sanitize_relay_log
 import desktop.runtime as rt
 from desktop.splash import splash_html
 from desktop.telemetry_reporter import (
@@ -113,6 +114,32 @@ def _setup_logging() -> None:
 
 # --------------------------------------------------------------------------- #
 # JS bridge / state ---------------------------------------------------------- #
+def _relay_code_payload(code) -> dict:
+    """把 ``PairingCode`` 转成前端好用的 dict（有效期按 epoch 秒下发）。"""
+    expires_in = max(0, int(getattr(code, "expires_in", 0) or 0))
+    issued_at = float(getattr(code, "issued_at", 0.0) or 0.0)
+    return {
+        "code": str(getattr(code, "code", "") or ""),
+        "expires_in": expires_in,
+        "remaining": max(0, int(code.remaining())),
+        "issued_at": issued_at,
+        # expires_at 供前端做本地倒计时；issued_at 缺失时退回 0（前端用 remaining 兜底）
+        "expires_at": (issued_at + expires_in) if issued_at > 0 else 0.0,
+        "device_id": str(getattr(code, "device_id", "") or ""),
+    }
+
+
+def _relay_error_payload(exc: Exception) -> dict:
+    """失败统一结构：不向 JS 抛异常，页面按 error_code/status 映射本地化文案。"""
+    return {
+        "ok": False,
+        "error": str(exc) or type(exc).__name__,
+        "error_code": str(getattr(exc, "code", "") or "") or "unexpected",
+        "status": int(getattr(exc, "status", 0) or 0),
+        "retryable": bool(getattr(exc, "retryable", False)),
+    }
+
+
 class Api:
     """Methods callable from the splash/gate page via `pywebview.api.*`."""
 
@@ -307,6 +334,77 @@ class Api:
             "app_version": __version__,
             "deeptutor_version": str(_shared.get("deeptutor_version") or "未知"),
             "relay": str(self._auth.status().get("relay_base") or ""),
+        }
+
+    # -- 手机遥控桥（设置 → 个人 → 手机遥控，前端 web/lib/desktop-relay.ts）-- #
+    # 语义与旧托盘入口一致：申领新码后顺带 ensure_worker；解绑幂等。
+    # 一律返回 dict、不向 JS 抛异常（失败见 _relay_error_payload）。
+    def relay_current_pairing_code(self) -> dict:
+        """当前仍未过期的配对码（只读进程内状态，不打网络）。"""
+        try:
+            code = relay_agent.current_pairing_code()
+        except Exception as exc:  # noqa: BLE001  桥接方法不向 JS 抛异常
+            log.warning("读取当前配对码失败：%s: %s", type(exc).__name__, exc)
+            return _relay_error_payload(exc)
+        return {"ok": True, "code": _relay_code_payload(code) if code is not None else None}
+
+    def relay_request_pairing_code(self) -> dict:
+        """现领一个新配对码（旧码立即失效）；成功后拉起已停止的遥控通道。"""
+        try:
+            code = relay_agent.request_pairing_code()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("页面申领配对码失败：%s: %s", type(exc).__name__, exc)
+            return _relay_error_payload(exc)
+        try:
+            relay_agent.ensure_worker()
+        except Exception as exc:  # noqa: BLE001  拉不起来不打扰用户，配对码照常返回
+            log.warning("配对成功后拉起遥控通道失败：%s: %s", type(exc).__name__, exc)
+        log.info(
+            "设置页已申领配对码 device=%s 剩余 %ds",
+            _sanitize_relay_log(getattr(code, "device_id", "") or "-", 64),
+            max(0, int(code.remaining())),
+        )
+        return {"ok": True, "code": _relay_code_payload(code)}
+
+    def relay_list_phones(self) -> dict:
+        """本机已配对的手机列表（GET /relay/pairing）。"""
+        try:
+            phones = relay_agent.list_paired_phones()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("页面获取已配对手机失败：%s: %s", type(exc).__name__, exc)
+            return _relay_error_payload(exc)
+        return {
+            "ok": True,
+            "phones": [
+                {
+                    "phone_id": str(phone.phone_id),
+                    "phone_label": str(phone.phone_label or ""),
+                    "scopes": [str(scope) for scope in (phone.scopes or ())],
+                    "created_at": str(phone.created_at or ""),
+                }
+                for phone in phones
+            ],
+        }
+
+    def relay_unpair_phone(self, phone_id: str) -> dict:
+        """解除某台手机的配对（DELETE /relay/pairing/{phone_id}，幂等）。"""
+        pid = str(phone_id or "").strip()
+        try:
+            result = relay_agent.unpair_phone(pid)
+        except Exception as exc:  # noqa: BLE001
+            log.warning(
+                "页面解除配对失败 phone=%s err=%s: %s",
+                _sanitize_relay_log(pid, 64),
+                type(exc).__name__,
+                exc,
+            )
+            return _relay_error_payload(exc)
+        return {
+            "ok": True,
+            "revoked": bool(result.get("revoked")),
+            "pairs_revoked": int(result.get("pairs_revoked") or 0),
+            "families_revoked": int(result.get("families_revoked") or 0),
+            "phones_closed": int(result.get("phones_closed") or 0),
         }
 
     def toast(self, msg: str, kind: str = "info",

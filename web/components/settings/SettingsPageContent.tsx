@@ -44,6 +44,12 @@ const Workspace = dynamic(
     loading,
   },
 );
+const RemoteControl = dynamic(
+  () => import("@/features/settings/sections/RemoteControlSettingsSection"),
+  {
+    loading,
+  },
+);
 const Knowledge = dynamic(
   () => import("@/features/settings/sections/DocumentParsingSettingsSection"),
   { loading },
@@ -184,6 +190,7 @@ const PAGES: Record<string, React.ComponentType> = {
   appearance: Appearance,
   network: Network,
   workspace: Workspace,
+  "remote-control": RemoteControl,
   knowledge: Knowledge,
   memory: Memory,
   progress: LearningProgress,

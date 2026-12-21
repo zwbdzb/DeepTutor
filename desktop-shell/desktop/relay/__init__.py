@@ -4,7 +4,7 @@
 
 * :func:`start_worker` / :func:`stop_worker` / :func:`worker_status` — 长连接生命周期
 * :func:`request_pairing_code` / :func:`current_pairing_code` / :func:`pairing_service`
-  — M2 配对码申领（托盘「配对手机…」用）
+  — M2 配对码申领（设置 → 个人 → 手机遥控页用）
 * :func:`allowed_roots` / :func:`root_store` — M3 文件隧道可访问目录（托盘「可访问目录…」用）
 * :func:`list_paired_phones` / :func:`unpair_phone` — M4 已配对手机列表与按手机解绑
 * :func:`resolve_device_relay` — 地址解析（日志/诊断）
@@ -13,7 +13,7 @@ M1 的范围（故意不做的见方案 §7.2）：只有一条链路
     手机 → 中继 → 本机 /ws → 后端跑 turn → stream_event 逐字回流
 M2：申领配对码（带 name/platform）
 M3：文件隧道（`relay.http.*` 帧，白名单目录 + Range + 列目录）
-M4：托盘「已配对手机…」列表 + 解除某台手机的配对
+M4：设置页「已配对手机」列表 + 解除某台手机的配对
 """
 from __future__ import annotations
 
@@ -130,7 +130,7 @@ def start_worker(
 def ensure_worker() -> Optional[RelayWorker]:
     """保证遥控通道 worker 活着：已死/不存在则按最近一次 ``start_worker`` 的入参重建。
 
-    4003（配对失效）后 worker 线程按 STOP 退出；用户在托盘重新配对成功后调本函数
+    4003（配对失效）后 worker 线程按 STOP 退出；用户在设置页重新配对成功后调本函数
     即可恢复连接，不必重启 App。从未成功调用过 ``start_worker``（或地址未配置）时
     返回 ``None``。并发调用在锁内判活+创建，只会建一个实例。
     """
@@ -144,7 +144,7 @@ def ensure_worker() -> Optional[RelayWorker]:
         kwargs["platform_token_provider"] = _platform_token_provider
         try:
             return start_worker(**kwargs)
-        except Exception:  # noqa: BLE001  托盘/后台调用的兜底，不让异常打断调用方
+        except Exception:  # noqa: BLE001  页面/后台调用的兜底，不让异常打断调用方
             log.warning("重建遥控通道失败", exc_info=True)
             return None
 
@@ -251,5 +251,5 @@ def allowed_roots() -> list[str]:
 
 
 def root_store(root: Optional[Any] = None) -> relay_config.RelayRootStore:
-    """托盘「可访问目录…」的读写句柄。"""
+    """托盘「可访问目录…」的读写句柄（环境变量接管等由托盘入口检查）。"""
     return relay_config.RelayRootStore(root)

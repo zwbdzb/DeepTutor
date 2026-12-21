@@ -10,7 +10,7 @@
 * §2 M4-b：``GET /relay/pairing`` 列表（顺序/归空/逐行容错/鉴权头/401 换票只重试一次/
   500 与网络错映射/token 不进日志）；``DELETE /relay/pairing/{phone_id}``（无 body、
   幂等、``revoked:false`` ⇒ malformed_response、非法 id 零请求、percent-encoding）；
-  托盘「已配对手机…」子菜单四种状态 + 解除配对确认/成功/失败三条路径。
+  托盘不再保留遥控入口；设置页桥接（当前码 / 申领 / 列表 / 解绑）dict 返回与失败映射。
 * §3 M5-1：桥接命令帧保底队列（未连缓存、连上先发、幂等键去重、64 上限丢最旧、
   ``ws.send`` 异常放回队首重试、普通帧在断开时仍丢弃/已连照常转发）。
 * §4 M5-2：换票退避（429/5xx 最多重试 3 次 + Retry-After ≤ 10s + 网络异常退避；
@@ -38,7 +38,6 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))  # _fake_ws.py（测试辅助，不是产品代码）
 
 from desktop import relay as relay_agent  # noqa: E402
-from desktop import tray as tray_mod  # noqa: E402
 from desktop.relay import credentials as credentials_mod  # noqa: E402
 from desktop.relay.bridge import TurnBridge, _command_identity  # noqa: E402
 from desktop.relay.credentials import RelayCredentialStore, RelayTicket  # noqa: E402
@@ -554,173 +553,138 @@ def test_m4_04_unpair_phone_validation() -> None:
         assert requests[-1]["path"] == "/relay/pairing/ph%2B1%3Fa%3Db%26c%23d", requests[-1]
 
 
-def test_m4_05_tray_phones_menu() -> None:
-    """托盘「已配对手机…」子菜单：2 缓存 / 未加载空 / 已加载空 / 失败占位 + 旧缓存保留。"""
-    import pystray
+def test_m4_05_tray_has_no_remote_entries() -> None:
+    """托盘不再保留任何手机遥控入口（配对码 / 已配对手机 / 解绑），已迁至 设置 → 个人 → 手机遥控。"""
+    from desktop import tray as tray_mod
 
-    tray = tray_mod.SystemTray(None, lambda: None)
-    sep = pystray.Menu.SEPARATOR
-    p1 = PairedPhone(phone_id="ph-11111111-aaaa", phone_label="Alice 的 iPhone")
-    p2 = PairedPhone(phone_id="ph-22222222-bbbb", phone_label="")
-
-    def _split():
-        items = list(tray._phones_menu())
-        real = [it for it in items if it is not sep]
-        seps = [it for it in items if it is sep]
-        return real, seps
-
-    # 1) 2 条缓存 ⇒ 2 个可点手机项 + 分隔线 + 「刷新列表」
-    tray._phones_cache = [p1, p2]
-    tray._phones_loaded = True
-    tray._phones_error = ""
-    real, seps = _split()
-    assert len(seps) == 1, seps
-    assert len(real) == 3, [it.text for it in real]
-    phone_items = real[:2]
-    refresh_item = real[2]
-    assert refresh_item.text == "刷新列表" and refresh_item.enabled is True, refresh_item.text
-    assert phone_items[0].text == "Alice 的 iPhone  ·  ph-11111…", phone_items[0].text
-    assert phone_items[1].text == "未命名手机  ·  ph-22222…", phone_items[1].text
-    for it in phone_items:
-        assert it.enabled is True, it.text
-
-    # 点击接线：文本 callable 以 item 自身调用；action 必须是 2 参可调用的真实回调
-    # （pystray 对 co_argcount > 2 的 action 直接 ValueError）
-    seen: list[tuple] = []
-    orig_unpair = tray._unpair_phone
-    orig_refresh = tray._refresh_phones_now
-    tray._unpair_phone = lambda phone: seen.append(("unpair", phone.phone_id))  # type: ignore[assignment]
-    tray._refresh_phones_now = lambda icon=None, item=None: seen.append(("refresh",))  # type: ignore[assignment]
-    try:
-        phone_items[0]._action(None, phone_items[0])
-        phone_items[1]._action(None, phone_items[1])
-        refresh_item._action(None, refresh_item)
-    finally:
-        tray._unpair_phone = orig_unpair  # type: ignore[assignment]
-        tray._refresh_phones_now = orig_refresh  # type: ignore[assignment]
-    assert seen == [
-        ("unpair", "ph-11111111-aaaa"),
-        ("unpair", "ph-22222222-bbbb"),
-        ("refresh",),
-    ], seen
-
-    # 2) 空 + 未加载 ⇒ 1 个禁用占位
-    tray._phones_cache = []
-    tray._phones_loaded = False
-    tray._phones_error = ""
-    real, seps = _split()
-    assert len(seps) == 1
-    disabled = [it for it in real if it.enabled is False]
-    assert len(disabled) == 1, [it.text for it in real]
-    assert disabled[0].text == "（正在获取已配对手机…）", disabled[0].text
-    assert real[-1].text == "刷新列表" and real[-1].enabled is True
-
-    # 3) 已加载且为空 ⇒ 「还没有已配对的手机」占位
-    tray._phones_cache = []
-    tray._phones_loaded = True
-    tray._phones_error = ""
-    real, _ = _split()
-    disabled = [it for it in real if it.enabled is False]
-    assert len(disabled) == 1, [it.text for it in real]
-    assert disabled[0].text == "（还没有已配对的手机）", disabled[0].text
-
-    # 4) 拉取失败（error 非空）且旧缓存仍在 ⇒ 首条失败提示 + 旧 2 条仍可点
-    tray._phones_cache = [p1, p2]
-    tray._phones_loaded = True
-    tray._phones_error = "PairingError"
-    real, seps = _split()
-    assert len(seps) == 1
-    assert len(real) == 4, [it.text for it in real]
-    assert real[0].enabled is False and real[0].text == "（获取失败，稍后自动重试）", real[0].text
-    assert real[1].text == "Alice 的 iPhone  ·  ph-11111…" and real[1].enabled is True
-    assert real[2].text == "未命名手机  ·  ph-22222…" and real[2].enabled is True
-    assert real[3].text == "刷新列表"
-
-    # 5) 拉取失败且从未加载过 ⇒ 只有失败提示 + 刷新（不显示「正在获取」）
-    tray._phones_cache = []
-    tray._phones_loaded = False
-    tray._phones_error = "PairingError"
-    real, _ = _split()
-    assert len(real) == 2, [it.text for it in real]
-    assert real[0].enabled is False and real[0].text == "（获取失败，稍后自动重试）"
-    assert real[1].text == "刷新列表"
+    for name in (
+        "_pair_phone",
+        "_pair_phone_renew",
+        "_pair_phone_flow",
+        "_pair_phone_worker",
+        "_start_phones_refresh",
+        "_phones_worker_ready",
+        "_phones_refresh_loop",
+        "_update_phones_menu",
+        "_phones_menu",
+        "_refresh_phones_now",
+        "_unpair_phone",
+        "_unpair_phone_worker",
+    ):
+        assert not hasattr(tray_mod.SystemTray, name), name
+    for field in ("_phones_cache", "_phones_loaded", "_phones_error", "_phones_thread"):
+        assert not hasattr(tray_mod.SystemTray, field), field
+    # 托盘仍保留「可访问目录…」与打开/退出
+    for name in ("_on_open", "_roots_menu", "_toggle_root", "_add_root", "quit"):
+        assert hasattr(tray_mod.SystemTray, name), name
 
 
-def test_m4_06_tray_unpair_flow() -> None:
-    """解除配对：取消不发请求；确认后后台线程解绑并移出缓存；失败弹提示且缓存不变。"""
-    from desktop import dialogs
+def test_m4_06_settings_bridge_payloads() -> None:
+    """设置页桥接：返回 JSON 化 dict；失败统一 {ok: False, error, error_code, status, retryable}。"""
+    from desktop import main as main_mod
+    from desktop.relay.pairing import PairingCode
 
-    tray = tray_mod.SystemTray(None, lambda: None)
-    p1 = PairedPhone(phone_id="ph-1", phone_label="Alice 的 iPhone")
-    p2 = PairedPhone(phone_id="ph-2", phone_label="Bob 的手机")
-    tray._phones_cache = [p1, p2]
-    tray._phones_loaded = True
-
-    boxes: list[tuple] = []
-    choice = [2]
-    orig_box = dialogs.message_box
+    api = main_mod.Api.__new__(main_mod.Api)
+    orig_current = relay_agent.current_pairing_code
+    orig_list = relay_agent.list_paired_phones
     orig_unpair = relay_agent.unpair_phone
-    unpair_calls: list[str] = []
-    unpair_threads: list[str] = []
-    unpair_error: list = [None]
-    unpair_done = threading.Event()
+    now = time.time()
+    seen: list[tuple] = []
 
-    def fake_box(title, text, icon=0x40, **kwargs):
-        boxes.append((title, text, icon, kwargs))
-        return choice[0]
+    try:
+        # 1) 当前配对码：无码 → code: None
+        relay_agent.current_pairing_code = lambda: None  # type: ignore[assignment]
+        res = api.relay_current_pairing_code()
+        assert res == {"ok": True, "code": None}, res
 
-    def fake_unpair(phone_id):
-        unpair_calls.append(phone_id)
-        unpair_threads.append(threading.current_thread().name)
-        try:
-            if unpair_error[0] is not None:
-                raise unpair_error[0]
+        # 2) 当前配对码：有码 → 字段完整（秒/毫秒时间戳与剩余秒数）
+        code = PairingCode(code="654321", expires_in=300, device_id="m_abc", issued_at=now)
+        relay_agent.current_pairing_code = lambda: code  # type: ignore[assignment]
+        res = api.relay_current_pairing_code()
+        assert res["ok"] is True, res
+        payload = res["code"]
+        assert payload["code"] == "654321", payload
+        assert payload["expires_in"] == 300 and payload["device_id"] == "m_abc", payload
+        assert abs(payload["issued_at"] - now) < 0.001, payload
+        assert abs(payload["expires_at"] - (now + 300)) < 0.001, payload
+        assert 0 < payload["remaining"] <= 300, payload
+
+        # 3) 当前配对码：异常 → 结构化失败
+        def fail_current():
+            raise PairingError("HTTP 500", status=500, retryable=True)
+
+        relay_agent.current_pairing_code = fail_current  # type: ignore[assignment]
+        res = api.relay_current_pairing_code()
+        assert res["ok"] is False, res
+        assert res["error"] == "HTTP 500" and res["status"] == 500, res
+        assert res["retryable"] is True and res["error_code"] == "unexpected", res
+
+        # 4) 已配对手机列表：字段归一化（缺省 label/scopes/created_at 给空值）
+        phones = [
+            PairedPhone(
+                phone_id="ph-1", phone_label="Alice 的 iPhone", scopes=("chat", "files"),
+                created_at="2026-12-16T02:00:00Z",
+            ),
+            PairedPhone(phone_id="ph-2"),
+        ]
+        relay_agent.list_paired_phones = lambda: phones  # type: ignore[assignment]
+        res = api.relay_list_phones()
+        assert res["ok"] is True, res
+        assert res["phones"] == [
+            {
+                "phone_id": "ph-1",
+                "phone_label": "Alice 的 iPhone",
+                "scopes": ["chat", "files"],
+                "created_at": "2026-12-16T02:00:00Z",
+            },
+            {"phone_id": "ph-2", "phone_label": "", "scopes": [], "created_at": ""},
+        ], res["phones"]
+
+        # 5) 列表失败：401 鉴权失败透出 error_code/status
+        def fail_list():
+            raise PairingAuthError("HTTP 401", status=401, code="unauthorized")
+
+        relay_agent.list_paired_phones = fail_list  # type: ignore[assignment]
+        res = api.relay_list_phones()
+        assert res["ok"] is False, res
+        assert res["status"] == 401 and res["error_code"] == "unauthorized", res
+        assert res["retryable"] is False, res
+
+        # 6) 解除配对：phone_id 去空白；结果计数器转为 int/bool
+        def fake_unpair(phone_id):
+            seen.append(("unpair", phone_id))
             return {
                 "revoked": True,
                 "pairs_revoked": 1,
                 "families_revoked": 2,
-                "phones_closed": 1,
+                "phones_closed": 3,
             }
-        finally:
-            unpair_done.set()
 
-    dialogs.message_box = fake_box  # type: ignore[assignment]
-    relay_agent.unpair_phone = fake_unpair  # type: ignore[assignment]
-    try:
-        # 1) 取消（返回 2）：只弹确认框，不发请求、缓存不变
-        tray._unpair_phone(p1)
-        assert len(boxes) == 1, boxes
-        assert boxes[0][2] == 0x01, boxes[0]
-        assert "Alice 的 iPhone" in boxes[0][1], boxes[0][1]
-        assert unpair_calls == [], unpair_calls
-        assert [p.phone_id for p in tray._phones_cache] == ["ph-1", "ph-2"]
+        relay_agent.unpair_phone = fake_unpair  # type: ignore[assignment]
+        res = api.relay_unpair_phone("  ph-1  ")
+        assert res == {
+            "ok": True,
+            "revoked": True,
+            "pairs_revoked": 1,
+            "families_revoked": 2,
+            "phones_closed": 3,
+        }, res
+        assert seen == [("unpair", "ph-1")], seen
 
-        # 2) 确认（返回 1）：后台线程 dt-unpair-phone 调 unpair_phone，成功后缓存少一条
-        choice[0] = 1
-        boxes.clear()
-        tray._unpair_phone(p1)
-        assert unpair_done.wait(3.0), "dt-unpair-phone 线程未执行"
-        assert _wait_until(
-            lambda: [p.phone_id for p in tray._phones_cache] == ["ph-2"], timeout=3.0
-        ), tray._phones_cache
-        assert unpair_calls == ["ph-1"], unpair_calls
-        assert unpair_threads == ["dt-unpair-phone"], unpair_threads
-        assert len(boxes) == 1, boxes  # 只有确认框，没有失败提示
+        # 7) 解除配对失败：网络错误透出 retryable
+        def fail_unpair(phone_id):
+            seen.append(("fail", phone_id))
+            raise PairingError("网络错误：HTTP 500", status=500, retryable=True)
 
-        # 3) 解绑失败：弹失败提示框，缓存不变
-        unpair_done.clear()
-        boxes.clear()
-        unpair_error[0] = PairingError("网络错误：HTTP 500", status=500, retryable=True)
-        tray._unpair_phone(p2)
-        assert unpair_done.wait(3.0), "dt-unpair-phone 线程未执行"
-        assert _wait_until(lambda: len(boxes) >= 2, timeout=3.0), boxes
-        assert boxes[0][2] == 0x01, boxes[0]
-        assert boxes[1][2] == 0x30, boxes[1]
-        assert "解除配对失败" in boxes[1][1] and "HTTP 500" in boxes[1][1], boxes[1][1]
-        assert unpair_calls == ["ph-1", "ph-2"], unpair_calls
-        assert [p.phone_id for p in tray._phones_cache] == ["ph-2"], tray._phones_cache
+        relay_agent.unpair_phone = fail_unpair  # type: ignore[assignment]
+        res = api.relay_unpair_phone("ph-2")
+        assert res["ok"] is False, res
+        assert res["status"] == 500 and res["retryable"] is True, res
+        assert "HTTP 500" in res["error"], res
+        assert seen[-1] == ("fail", "ph-2"), seen
     finally:
-        dialogs.message_box = orig_box  # type: ignore[assignment]
+        relay_agent.current_pairing_code = orig_current  # type: ignore[assignment]
+        relay_agent.list_paired_phones = orig_list  # type: ignore[assignment]
         relay_agent.unpair_phone = orig_unpair  # type: ignore[assignment]
 
 

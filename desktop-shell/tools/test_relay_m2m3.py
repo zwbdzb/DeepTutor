@@ -1580,48 +1580,10 @@ def test_tunnel_concurrent_streams_and_stream_limit() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 托盘接线（配对码弹框展示 / 可访问目录勾选持久化）
+# 托盘接线（可访问目录勾选持久化；配对码/已配对手机已迁至 设置 → 个人 → 手机遥控）
 # --------------------------------------------------------------------------- #
-def test_tray_pairing_dialog_and_roots_toggle() -> None:
-    from desktop import dialogs
+def test_tray_roots_toggle() -> None:
     from desktop import tray as tray_mod
-
-    shown: list[tuple] = []
-    orig_box = dialogs.message_box
-    orig_req = relay_agent.request_pairing_code
-    code = PairingCode(
-        code="864209", expires_in=300, device_id="m_0123456789ab", issued_at=time.time()
-    )
-
-    def fake_box(title, text, icon=0x40, **kwargs):
-        shown.append((title, text, icon, kwargs))
-        return 1
-
-    dialogs.message_box = fake_box  # type: ignore[assignment]
-    relay_agent.request_pairing_code = lambda **_kw: code  # type: ignore[assignment]
-    try:
-        tray = tray_mod.SystemTray(None, lambda: None)
-        tray._pair_phone_worker("配对手机", "配对码（6 位数字）：")
-        tray._pair_phone_worker("重新申领配对码", "新的配对码（6 位数字）：")
-        # 失败路径：必须让人看见（不能只打日志）
-        def fail(**_kw):
-            raise PairingAuthError("HTTP 403", status=403, code="forbidden")
-
-        relay_agent.request_pairing_code = fail  # type: ignore[assignment]
-        tray._pair_phone_worker("配对手机", "配对码（6 位数字）：")
-    finally:
-        dialogs.message_box = orig_box
-        relay_agent.request_pairing_code = orig_req
-
-    assert len(shown) == 3, shown
-    title, text, _icon, kwargs = shown[0]
-    assert title == "配对手机"
-    assert "864209" in text, text
-    assert "倒计时" in text and "分" in text and "秒后失效" in text, text
-    assert kwargs.get("timeout_ms", 0) > 0, "弹框应带到期自动关闭的倒计时"
-    assert "重新申领配对码" in shown[1][0]
-    assert "864209" in shown[1][1]
-    assert "申领配对码失败" in shown[2][1] and "403" in shown[2][1], shown[2][1]
 
     # 可访问目录：勾选写回配置（注入临时 ROOT，不碰真实用户配置）
     saved_env = os.environ.pop(relay_config.ROOTS_ENV, None)

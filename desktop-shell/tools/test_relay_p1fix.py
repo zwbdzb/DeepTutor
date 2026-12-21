@@ -12,7 +12,7 @@
   头帧发送失败（先 False 后 True）不再泵 body、不泄漏。
 * P1-2：STOP（4001/4003/4029）后 ``ensure_worker()`` 重建新 worker 且幂等；
   ``platform_token_provider=None`` 二次调用仍保留已保存 provider；
-  ``_pair_phone_worker`` 成功路径调用 ``ensure_worker``。
+  ``relay_request_pairing_code`` 桥接成功路径调用 ``ensure_worker``。
 * P2：``send_frame`` droppable 语义 + 隧道帧不可丢弃；HEAD 列目录零字节 last:true；
   响应头控制字符清洗；``split_list_query`` 仅 hidden 不剥 query；req.body 有界执行器；
   ``sanitize_for_log`` 滤 C1 与 U+2028/U+2029。
@@ -35,7 +35,6 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))  # _fake_ws.py（测试辅助，不是产品代码）
 
 from desktop import relay as relay_agent  # noqa: E402
-from desktop import tray as tray_mod  # noqa: E402
 from desktop.relay import config as relay_config  # noqa: E402
 from desktop.relay import connection as connection_mod  # noqa: E402
 from desktop.relay import credentials as credentials_mod  # noqa: E402
@@ -47,7 +46,7 @@ from desktop.relay.file_tunnel import (  # noqa: E402
     FileTunnel,
     split_list_query,
 )
-from desktop.relay.pairing import PairingCode, sanitize_for_log  # noqa: E402
+from desktop.relay.pairing import PairingAuthError, PairingCode, sanitize_for_log  # noqa: E402
 from _fake_ws import FakeWSServer  # noqa: E402
 
 
@@ -479,41 +478,54 @@ def test_ensure_worker_keeps_saved_platform_token_provider() -> None:
                 os.environ[relay_config.DEVICE_RELAY_ENV] = saved_env
 
 
-def test_pair_phone_worker_calls_ensure_worker() -> None:
-    """_pair_phone_worker 成功路径调用 ensure_worker（异常只 warning 不打断弹框）。"""
-    from desktop import dialogs
+def test_request_pairing_code_bridge_calls_ensure_worker() -> None:
+    """设置页桥接 relay_request_pairing_code 成功路径调用 ensure_worker（异常只 warning 不打断）。"""
+    from desktop import main as main_mod
 
-    calls = {"ensure": 0, "boxes": []}
+    api = main_mod.Api.__new__(main_mod.Api)
+    calls = {"ensure": 0}
     orig_code = relay_agent.request_pairing_code
     orig_ensure = relay_agent.ensure_worker
-    orig_box = dialogs.message_box
     relay_agent.request_pairing_code = lambda **kw: PairingCode(  # type: ignore[assignment]
         code="123456", expires_in=300, device_id="m_test", issued_at=time.time()
     )
     relay_agent.ensure_worker = lambda: calls.__setitem__("ensure", calls["ensure"] + 1)  # type: ignore[assignment]
-    dialogs.message_box = lambda *a, **kw: calls["boxes"].append((a, kw))  # type: ignore[assignment]
     try:
-        tray = tray_mod.SystemTray(None, lambda: None)
-        tray._pair_phone_worker("配对手机", "配对码：")
+        res = api.relay_request_pairing_code()
         assert calls["ensure"] == 1, calls
-        assert len(calls["boxes"]) == 1, calls
-        assert "123456" in calls["boxes"][0][0][1]
-        assert calls["boxes"][0][1].get("timeout_ms", 0) > 0
+        assert res["ok"] is True, res
+        assert res["code"]["code"] == "123456", res
+        assert res["code"]["expires_in"] == 300, res
+        assert res["code"]["remaining"] > 0, res
+        assert res["code"]["device_id"] == "m_test", res
 
-        # ensure_worker 抛异常：只 warning，配对码弹框照常
+        # ensure_worker 抛异常：只 warning，配对码照常返回
         def boom():
             raise RuntimeError("boom")
 
         relay_agent.ensure_worker = boom  # type: ignore[assignment]
-        with Capture("dt.tray") as cap:
-            tray._pair_phone_worker("配对手机", "配对码：")
-        assert len(calls["boxes"]) == 2, calls
-        assert "123456" in calls["boxes"][1][0][1]
+        with Capture("dt.main") as cap:
+            res2 = api.relay_request_pairing_code()
+        assert res2["ok"] is True, res2
+        assert res2["code"]["code"] == "123456", res2
         assert "拉起遥控通道失败" in cap.text(), cap.text()
+
+        # 申领失败：返回结构化失败 dict，不再拉 worker
+        calls["ensure"] = 0
+        relay_agent.ensure_worker = lambda: calls.__setitem__("ensure", calls["ensure"] + 1)  # type: ignore[assignment]
+
+        def fail(**kw):
+            raise PairingAuthError("HTTP 403", status=403, code="forbidden")
+
+        relay_agent.request_pairing_code = fail  # type: ignore[assignment]
+        res3 = api.relay_request_pairing_code()
+        assert res3["ok"] is False, res3
+        assert res3["status"] == 403 and res3["error_code"] == "forbidden", res3
+        assert "HTTP 403" in res3["error"], res3
+        assert calls["ensure"] == 0, calls
     finally:
         relay_agent.request_pairing_code = orig_code  # type: ignore[assignment]
         relay_agent.ensure_worker = orig_ensure  # type: ignore[assignment]
-        dialogs.message_box = orig_box  # type: ignore[assignment]
 
 
 # --------------------------------------------------------------------------- #
