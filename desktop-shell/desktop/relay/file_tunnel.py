@@ -33,6 +33,20 @@ WebSocket）一起卡死。每条流上限 :data:`_MAX_STREAMS` 个，desktop �
 判定用 ``os.path.realpath`` + ``os.path.commonpath``（**不是字符串 startswith**：
 后者会把 ``/a/bc`` 当成 ``/a/b`` 的子路径）；realpath 会解析符号链接，
 所以指向 ``/etc`` 的软链逃不出白名单。
+
+工作区生成文件（虚拟路径 ``/__tb_workspace/``）
+----------------------------------------------
+聊天里生成的文件落盘在 ``<WORKSPACE_HOME>/data/user/workspaces/<ws_id>/outputs/...``，
+不在桌面/文档等白名单目录里。手机端用虚拟路径
+
+    /__tb_workspace/<workspace_id>/outputs/<relative_path>
+
+（整条路径由客户端做一次百分号编码）访问它们。该前缀**不走可访问目录白名单**
+（白名单为空时也可用），由 :func:`resolve_workspace_request` 映射到真实文件：
+``workspace_id`` 必须形如 ``ws_[A-Za-z0-9_-]{1,64}``，相对路径必须以 ``outputs/``
+开头且逐段校验（拒绝 ``.``/``..``/空段/反斜杠/冒号/控制字符/Windows 设备名/段尾
+点或空格），最终 realpath 必须落在该工作区的 ``outputs`` 目录之内。授权仍走
+``authorizer.allowed(actor)``（``remote.file``）。
 """
 from __future__ import annotations
 
@@ -78,6 +92,15 @@ HIDDEN_FLAG = "__tb_hidden"
 LIST_ENTRY_LIMIT = 2000
 _SCAN_CAP = 20000            # 列目录时最多扫这么多条（防超大目录把内存吃穿）
 REQUIRED_SCOPE = "remote.file"
+# 工作区生成文件的虚拟路径前缀（协议约定，见模块 docstring「工作区生成文件」一节）：
+#   /__tb_workspace/<workspace_id>/outputs/<relative_path>
+WORKSPACE_PATH_PREFIX = "/__tb_workspace"
+_WORKSPACE_PREFIX_SLASH = WORKSPACE_PATH_PREFIX + "/"
+_WORKSPACE_ID_RE = re.compile(r"^ws_[A-Za-z0-9_-]{1,64}$")
+_WORKSPACE_OUTPUTS_SEG = "outputs"
+# Windows 保留设备名：``open("...\\outputs\\NUL")`` 会打开设备而不是文件，必须在进
+# 文件系统前按段拒绝（含带扩展名的写法，如 ``nul.txt``）。
+_WIN_DEVICE_RE = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$", re.IGNORECASE)
 SCOPE_CACHE_TTL = 600.0      # 回落缓存 10 分钟过期
 _MAX_STREAMS = 16            # 本机同时服务的流上限
 _MAX_REQ_BODY_BYTES = 1024 * 1024
@@ -310,6 +333,143 @@ def resolve_within_roots(target: str, roots: list[str]) -> str:
     raise TunnelError("path_not_allowed", "path_not_allowed: 不在可访问目录内")
 
 
+# --------------------------------------------------------------------------- #
+# 工作区生成文件：虚拟路径 /__tb_workspace/<workspace_id>/outputs/<relative_path>
+# --------------------------------------------------------------------------- #
+def _decode_relay_target(target: str) -> str:
+    """对 ``target`` 做**且只做一次**百分号解码（UTF-8，非法序列替换为 U+FFFD）。
+
+    虚拟路径与普通路径共用客户端「整体百分号编码」的约定；统一在这里解一次，
+    避免调用方先解码后函数内再解一次造成双重解码（``%252e%252e`` 之类的绕过）。
+    """
+    try:
+        return urllib.parse.unquote(str(target or ""), errors="replace")
+    except Exception:  # noqa: BLE001
+        return str(target or "")
+
+
+def is_workspace_virtual_path(target: str) -> bool:
+    """``target``（未解码的原始形态，已去掉查询串）是否属于工作区虚拟路径命名空间。
+
+    只认精确前缀 ``/__tb_workspace``（大小写敏感）：既匹配裸前缀本身，也匹配
+    ``/__tb_workspace/...``；``/__tb_workspace_evil/...`` 不算。
+    """
+    decoded = _decode_relay_target(target)
+    return decoded == WORKSPACE_PATH_PREFIX or decoded.startswith(_WORKSPACE_PREFIX_SLASH)
+
+
+def default_workspaces_root() -> str:
+    """默认工作区根目录：``<WORKSPACE_HOME>/data/user/workspaces``。
+
+    与后端 ``PathService`` / ``WorkspaceCatalogMixin._managed_root`` 的默认布局一致
+    （桌面 bash 用 ``--home <WORKSPACE_HOME>`` 启动后端）。延迟 import ``runtime``
+    避免 relay 包与启动模块之间出现循环导入，也保证读取的是最终生效的
+    ``WORKSPACE_HOME``（尊重 ``DEEPTUTOR_DESKTOP_HOME``）。
+    """
+    from .. import runtime as rt
+
+    return os.path.join(str(rt.WORKSPACE_HOME), "data", "user", "workspaces")
+
+
+def _is_within(path: str, parent: str) -> bool:
+    """``path`` 是否等于或位于 ``parent`` 之内（normcase + commonpath，非字符串前缀）。"""
+    try:
+        common = os.path.commonpath([path, parent])
+    except ValueError:
+        # 不同盘符（Windows）等 → commonpath 抛 ValueError
+        return False
+    return os.path.normcase(common) == os.path.normcase(parent)
+
+
+def _workspace_rel_segments(rel: str) -> list[str]:
+    """校验并切分工作区相对路径（已解码）；任何不合规都抛 ``path_not_allowed``。"""
+    if not rel.startswith(_WORKSPACE_OUTPUTS_SEG + "/"):
+        raise TunnelError(
+            "path_not_allowed", "path_not_allowed: 只允许访问工作区 outputs 下的文件"
+        )
+    if "\\" in rel or ":" in rel:
+        raise TunnelError("path_not_allowed", "path_not_allowed: 非法工作区相对路径")
+    segments = rel.split("/")
+    for seg in segments:
+        if not seg or seg in (".", ".."):
+            raise TunnelError("path_not_allowed", "path_not_allowed: 非法工作区相对路径")
+        # Windows 会吞掉路径段末尾的点/空格（".. " → ".."、"..." → ""），而
+        # os.path.realpath 对不存在的路径只做词法归一（不经过 Win32 规范化），
+        # 词法上合法的 ".. " 会在随后 os.stat/open 时被系统当成 ".." 逃出 outputs。
+        if seg.endswith(".") or seg.endswith(" "):
+            raise TunnelError("path_not_allowed", "path_not_allowed: 非法工作区相对路径")
+        # 设备名（CON/NUL/COM1…，含 CON.txt 这种带扩展名写法）不是普通文件
+        if _WIN_DEVICE_RE.match(seg.split(".", 1)[0].rstrip(" ")):
+            raise TunnelError("path_not_allowed", "path_not_allowed: 非法工作区相对路径")
+    return segments
+
+
+def resolve_workspace_request(target: str, workspaces_root: str) -> str:
+    """把虚拟路径 ``/__tb_workspace/<workspace_id>/outputs/<rel>`` 解析成真实文件路径。
+
+    ``target`` 是**未解码**的原始形态（与 :func:`split_list_query` 拆出的第一段一致，
+    可带 ``%XX`` 编码）；函数内部只做一次百分号解码，然后：
+
+    * 要求解码后以 ``/__tb_workspace/`` 开头；
+    * ``workspace_id`` 必须匹配 ``^ws_[A-Za-z0-9_-]{1,64}$``；
+    * 相对路径必须以 ``outputs/`` 开头（精确小写）并逐段校验（见
+      :func:`_workspace_rel_segments`）；
+    * ``workspace_dir = realpath(<workspaces_root>/<ws_id>)`` 必须真在
+      ``realpath(workspaces_root)`` 之内且目录名仍是 ``workspace_id``（防软链/junction
+      把工作区别名到别的工作区或根外）；``outputs_dir = realpath(<workspace_dir>/outputs)``
+      必须在 ``workspace_dir`` 之内；最终 ``realpath`` 必须位于 ``outputs_dir`` 内
+      （防 outputs 内的软链逃逸）。
+
+    只解析不碰文件是否存在：文件不存在留给 ``_serve_file`` 的 ``os.stat`` →
+    ``path_not_found``；目录列表不存在留给 ``_serve_listing``。任何校验失败统一
+    ``TunnelError("path_not_allowed", ...)``，message 不含任何本机绝对路径。
+    """
+    decoded = _decode_relay_target(target)
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in decoded):
+        raise TunnelError("path_not_allowed", "path_not_allowed: 路径含控制字符")
+    if not decoded.startswith(_WORKSPACE_PREFIX_SLASH):
+        raise TunnelError("path_not_allowed", "path_not_allowed: 非法工作区虚拟路径")
+    rest = decoded[len(_WORKSPACE_PREFIX_SLASH):]
+    workspace_id, sep, rel = rest.partition("/")
+    if not sep or not rel:
+        raise TunnelError("path_not_allowed", "path_not_allowed: 缺少工作区相对路径")
+    if not _WORKSPACE_ID_RE.match(workspace_id):
+        raise TunnelError("path_not_allowed", "path_not_allowed: 非法工作区 ID")
+    segments = _workspace_rel_segments(rel)
+
+    if not isinstance(workspaces_root, str) or not workspaces_root.strip():
+        raise TunnelError("path_not_allowed", "path_not_allowed: 工作区目录不可用")
+    try:
+        if not os.path.isabs(workspaces_root):
+            raise TunnelError("path_not_allowed", "path_not_allowed: 工作区目录不可用")
+        root_real = os.path.realpath(workspaces_root)
+        if not os.path.isdir(root_real):
+            raise TunnelError("path_not_allowed", "path_not_allowed: 工作区目录不可用")
+        workspace_dir = os.path.realpath(os.path.join(root_real, workspace_id))
+        outputs_dir = os.path.realpath(os.path.join(workspace_dir, _WORKSPACE_OUTPUTS_SEG))
+        real = os.path.realpath(os.path.join(workspace_dir, *segments))
+    except TunnelError:
+        raise
+    except (OSError, ValueError):
+        raise TunnelError("path_not_allowed", "path_not_allowed: 路径无法解析")
+
+    # 工作区目录必须就是 root_real 下同名的那一个（拒绝 ws_xxx 软链到根外/别的工作区）
+    if (
+        os.path.normcase(os.path.basename(workspace_dir)) != os.path.normcase(workspace_id)
+        or os.path.normcase(workspace_dir) == os.path.normcase(root_real)
+        or not _is_within(workspace_dir, root_real)
+    ):
+        raise TunnelError("path_not_allowed", "path_not_allowed: 不在可访问目录内")
+    if (
+        not _is_within(outputs_dir, workspace_dir)
+        or os.path.normcase(outputs_dir) == os.path.normcase(workspace_dir)
+    ):
+        raise TunnelError("path_not_allowed", "path_not_allowed: 不在可访问目录内")
+    if not _is_within(real, outputs_dir):
+        raise TunnelError("path_not_allowed", "path_not_allowed: 不在可访问目录内")
+    return real
+
+
 def parse_range(header: Optional[str], size: int) -> tuple[str, int, int]:
     """解析单区间 ``Range``（闭区间）。
 
@@ -455,6 +615,7 @@ class FileTunnel:
         send_to_relay: Callable[[str], bool],
         tickets: RelayTicketManager,
         roots_provider: Optional[Callable[[], list[str]]] = None,
+        workspaces_root_provider: Optional[Callable[[], str]] = None,
         http_base_provider: Optional[Callable[[], str]] = None,
         stop_event: Optional[threading.Event] = None,
         authorizer: Optional[ScopeAuthorizer] = None,
@@ -465,6 +626,11 @@ class FileTunnel:
         self._send = send_to_relay
         self._tickets = tickets
         self._roots_provider = roots_provider or relay_config.resolve_allowed_roots
+        # 工作区生成文件的根（<WORKSPACE_HOME>/data/user/workspaces）；每次请求现取，
+        # 测试可注入临时目录。与可访问目录白名单相互独立。
+        self._workspaces_root_provider = (
+            workspaces_root_provider or default_workspaces_root
+        )
         self._http_base = http_base_provider or relay_config.resolve_device_relay_http
         # 自己的停止事件由 stop() 控制；外部传进来的 stop_event 只监听、永不 set
         # （worker 的 _stop 是共享的，旧实现 stop() 会把它一起 set 掉，污染重连/重启判断）。
@@ -502,6 +668,7 @@ class FileTunnel:
                 "——文件隧道整体禁用",
                 relay_config.ROOTS_ENV,
             )
+            self._log_workspace_prefix()
             return
         resolved: list[str] = []
         for root in roots:
@@ -510,6 +677,25 @@ class FileTunnel:
             except (OSError, ValueError):
                 resolved.append(str(root))
         log.info("文件隧道可访问目录 %d 个：%s", len(roots), " | ".join(resolved))
+        self._log_workspace_prefix()
+
+    @staticmethod
+    def _log_workspace_prefix() -> None:
+        """启动日志：说明工作区生成文件的虚拟路径（不触碰文件系统、不打印绝对路径）。"""
+        log.info(
+            "文件隧道：工作区生成文件虚拟路径 %s/<workspace_id>/outputs/... 可用"
+            "（仅限工作区 outputs 目录，不受可访问目录白名单影响）",
+            WORKSPACE_PATH_PREFIX,
+        )
+
+    def _workspaces_root(self) -> str:
+        """取当前工作区根目录；读取失败/异常一律返回空串（由解析函数判为不可用）。"""
+        try:
+            value = self._workspaces_root_provider()
+        except Exception as exc:  # noqa: BLE001  配置读取失败不许把流线程带走
+            log.warning("文件隧道：读取工作区根目录失败（%s）", type(exc).__name__)
+            return ""
+        return value if isinstance(value, str) else ("" if value is None else str(value))
 
     def invalidate_auth(self) -> None:
         """配对变化 / 收到 4003：清掉 scopes 回落缓存。"""
@@ -745,8 +931,13 @@ class FileTunnel:
             raise TunnelError("path_not_allowed", "path_not_allowed: 无 remote.file 授权")
 
         target, is_list, include_hidden = split_list_query(raw_path)
-        roots = list(self._roots_provider() or [])
-        real = resolve_within_roots(target, roots)
+        if is_workspace_virtual_path(target):
+            # 工作区生成文件：虚拟前缀不走 allowed_roots 白名单（白名单为空也可用），
+            # 只允许 <workspaces_root>/<ws_id>/outputs/...；边界校验在解析函数里。
+            real = resolve_workspace_request(target, self._workspaces_root())
+        else:
+            roots = list(self._roots_provider() or [])
+            real = resolve_within_roots(target, roots)
 
         if is_list:
             self._serve_listing(stream, real, include_hidden, method)
@@ -1061,9 +1252,13 @@ __all__ = [
     "STREAM_IDLE_TIMEOUT",
     "ScopeAuthorizer",
     "TunnelError",
+    "WORKSPACE_PATH_PREFIX",
     "build_directory_listing",
+    "default_workspaces_root",
+    "is_workspace_virtual_path",
     "normalize_relay_path",
     "parse_range",
+    "resolve_workspace_request",
     "resolve_within_roots",
     "split_list_query",
 ]
