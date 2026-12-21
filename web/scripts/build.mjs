@@ -1,7 +1,17 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -54,6 +64,45 @@ function prepareBuildTsconfig(snapshots, distDir) {
   return buildTsconfigPath;
 }
 
+export function mergeMissingTree(source, target) {
+  // 把 source 里有、target 里没有的文件/目录补进 target（已存在的不覆盖）。
+  if (!existsSync(source)) return;
+  if (statSync(source).isDirectory()) {
+    if (!existsSync(target)) {
+      cpSync(source, target, { recursive: true });
+      return;
+    }
+    for (const entry of readdirSync(source)) {
+      mergeMissingTree(path.join(source, entry), path.join(target, entry));
+    }
+    return;
+  }
+  if (!existsSync(target)) {
+    mkdirSync(path.dirname(target), { recursive: true });
+    copyFileSync(source, target);
+  }
+}
+
+export function collectMissingFiles(source, target, missing = []) {
+  if (!existsSync(source)) return missing;
+  if (statSync(source).isDirectory()) {
+    if (!existsSync(target)) {
+      missing.push(target);
+      return missing;
+    }
+    for (const entry of readdirSync(source)) {
+      collectMissingFiles(
+        path.join(source, entry),
+        path.join(target, entry),
+        missing,
+      );
+    }
+    return missing;
+  }
+  if (!existsSync(target)) missing.push(target);
+  return missing;
+}
+
 export function packageStandaloneAssets(sourceRoot, distDir) {
   const distRoot = path.resolve(sourceRoot, distDir);
   const standaloneRoot = path.join(distRoot, "standalone");
@@ -76,6 +125,38 @@ export function packageStandaloneAssets(sourceRoot, distDir) {
     const standalonePublic = path.join(standaloneRoot, "public");
     rmSync(standalonePublic, { recursive: true, force: true });
     cpSync(publicAssets, standalonePublic, { recursive: true });
+  }
+
+  // Next 16.4 的 standalone 追踪会整片漏掉 next/dist/compiled 下的子包
+  // （运行时经 require-hook 动态解析，静态追踪看不到；实测漏 30 个，缺
+  // send 时 server.js 退出码 5、缺 semver 时退出码 1）。在仍有
+  // node_modules 的构建阶段把缺的条目补齐，并断言补完仍不完整就直接失败。
+  const nextCompiledSource = path.join(
+    sourceRoot,
+    "node_modules",
+    "next",
+    "dist",
+    "compiled",
+  );
+  const nextCompiledStandalone = path.join(
+    standaloneRoot,
+    "node_modules",
+    "next",
+    "dist",
+    "compiled",
+  );
+  if (existsSync(nextCompiledSource)) {
+    mergeMissingTree(nextCompiledSource, nextCompiledStandalone);
+    const missing = collectMissingFiles(
+      nextCompiledSource,
+      nextCompiledStandalone,
+    );
+    if (missing.length > 0) {
+      throw new Error(
+        `standalone bundle still misses ${missing.length} next/dist/compiled ` +
+          `files after backfill, e.g. ${missing.slice(0, 5).join(", ")}`,
+      );
+    }
   }
 }
 
