@@ -6719,5 +6719,6 @@
   "Unpair": "Скасувати прив'язку",
   "Unpairing…": "Скасування прив'язки…",
   "Unpair phone {{name}}?": "Скасувати прив'язку телефону {{name}}?",
-  "The phone will need to enter a new pairing code from this computer before it can connect again.": "Телефону потрібно буде ввести новий код сполучення з цього комп'ютера, перш ніж він зможе підключитися знову."
+  "The phone will need to enter a new pairing code from this computer before it can connect again.": "Телефону потрібно буде ввести новий код сполучення з цього комп'ютера, перш ніж він зможе підключитися знову.",
+  "Sent from phone": "Надіслано з телефону"
 }

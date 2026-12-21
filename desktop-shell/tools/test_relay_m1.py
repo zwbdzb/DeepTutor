@@ -326,7 +326,21 @@ def anext_backoff_capped() -> float:
 # 附加：帧透传边界（铁律 1 / 铁律 3）
 # --------------------------------------------------------------------------- #
 def test_business_frame_passthrough() -> None:
+    # 不落用户消息行的命令（如 subscribe_turn）已带 protocol_version ⇒ 原文返回（字节级不动）
     raw = json.dumps(
+        {
+            "type": "subscribe_turn",
+            "protocol_version": "2.0",
+            "turn_id": "turn-1",
+            "after_seq": 3,
+        },
+        ensure_ascii=False,
+    )
+    assert prepare_for_backend(raw) == raw
+
+    # 提交回合的命令（start_turn / message）来自手机：只补协议字段 client_source，
+    # 其余字段一个不多一个不少
+    full = json.dumps(
         {
             "type": "start_turn",
             "protocol_version": "2.0",
@@ -337,13 +351,59 @@ def test_business_frame_passthrough() -> None:
         },
         ensure_ascii=False,
     )
-    # 已带 protocol_version ⇒ 原文返回（字节级不动）
-    assert prepare_for_backend(raw) == raw
+    marked = json.loads(prepare_for_backend(full))
+    assert marked == {
+        "type": "start_turn",
+        "protocol_version": "2.0",
+        "content": "你好",
+        "session_id": None,
+        "client_submission_id": "9f1c0a7e-3b2d-4c58-9a11-6d0e5b7c2f04",
+        "capability": "chat",
+        "client_source": "phone",
+    }, marked
 
-    # 缺 protocol_version ⇒ 只补这一个字段，其余字段一个不多一个不少
+    message = json.dumps(
+        {"type": "message", "protocol_version": "2.0", "content": "继续"},
+        ensure_ascii=False,
+    )
+    assert json.loads(prepare_for_backend(message)) == {
+        "type": "message",
+        "protocol_version": "2.0",
+        "content": "继续",
+        "client_source": "phone",
+    }
+
+    # 缺 protocol_version ⇒ 只补这两个协议字段，其余字段一个不多一个不少
     stripped = json.dumps({"type": "start_turn", "content": "你好"}, ensure_ascii=False)
     fixed = json.loads(prepare_for_backend(stripped))
-    assert fixed == {"type": "start_turn", "content": "你好", "protocol_version": "2.0"}, fixed
+    assert fixed == {
+        "type": "start_turn",
+        "content": "你好",
+        "protocol_version": "2.0",
+        "client_source": "phone",
+    }, fixed
+
+    # 已带来源标记的帧字节级原样；cancel_turn 不产用户消息行，不加标记
+    already = json.dumps(
+        {
+            "type": "start_turn",
+            "protocol_version": "2.0",
+            "content": "hi",
+            "client_source": "phone",
+        },
+        ensure_ascii=False,
+    )
+    assert prepare_for_backend(already) == already
+    cancel = json.dumps(
+        {
+            "type": "cancel_turn",
+            "protocol_version": "2.0",
+            "turn_id": "turn-1",
+            "command_id": "cancel-1",
+        },
+        ensure_ascii=False,
+    )
+    assert prepare_for_backend(cancel) == cancel
 
     # 保留命名空间不许进后端；非法 JSON 也不许
     assert prepare_for_backend('{"type":"relay.hello","pod":"p1"}') is None

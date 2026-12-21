@@ -31,6 +31,7 @@ export type PageIds = string[];
 export type BookReferences = BookReference[];
 export type Capability = string | null;
 export type CapabilityOnce = boolean;
+export type ClientSource = "phone" | null;
 export type ClientSubmissionId = string | null;
 export type ConsultPartnerId = string | null;
 export type Content = string;
@@ -291,6 +292,7 @@ export interface StartTurnCommand {
   book_references?: BookReferences;
   capability?: Capability;
   capability_once?: CapabilityOnce;
+  client_source?: ClientSource;
   client_submission_id?: ClientSubmissionId;
   config?: Config;
   consult_partner_id?: ConsultPartnerId;

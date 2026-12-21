@@ -7249,6 +7249,34 @@
         "title": "LlamaIndexConfigUpdate",
         "type": "object"
       },
+      "LocalImportRequest": {
+        "description": "Selection of local sessions to import, identified by external id.\n\nThe server does the file parsing for local sources (the +client only sends\nthe ids it listed from ``/local-sources``), then persists through the same\nidempotent path as the browser adapters.",
+        "properties": {
+          "agent_name": {
+            "default": "",
+            "maxLength": 256,
+            "title": "Agent Name",
+            "type": "string"
+          },
+          "session_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Session Ids",
+            "type": "array"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "LocalImportRequest",
+        "type": "object"
+      },
       "LoginRequest": {
         "description": "Payload for the POST /login endpoint.",
         "properties": {
@@ -12949,6 +12977,19 @@
             "default": false,
             "title": "Capability Once",
             "type": "boolean"
+          },
+          "client_source": {
+            "anyOf": [
+              {
+                "const": "phone",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Client Source"
           },
           "client_submission_id": {
             "anyOf": [
@@ -25955,6 +25996,152 @@
           }
         },
         "summary": "Import Chat History",
+        "tags": [
+          "imports"
+        ]
+      }
+    },
+    "/api/imports/local-import": {
+      "post": {
+        "description": "Import selected locally-discovered sessions.\n\nThe browser sends the source + the ``session_ids`` it listed via\n``/local-sources``; we parse the transcripts on this machine and persist\nthem idempotently.",
+        "operationId": "import_local_sources_api_imports_local_import_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "dt_token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Dt Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LocalImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Import Local Sources Api Imports Local Import Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Import Local Sources",
+        "tags": [
+          "imports"
+        ]
+      }
+    },
+    "/api/imports/local-sources": {
+      "get": {
+        "description": "Discover synchronizable agent sources on this machine (loopback only).\n\nCurrently WorkBuddy. This is the desktop-oriented counterpart of the\nbrowser File System Access flow: no hidden-folder picking, and server-side\nreads can consult the source's SQLite metadata (soft-delete flags, real\ntitles) that a pure file scan cannot see.",
+        "operationId": "list_local_import_sources_api_imports_local_sources_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "dt_token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Dt Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Local Import Sources Api Imports Local Sources Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Local Import Sources",
         "tags": [
           "imports"
         ]

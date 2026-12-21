@@ -6691,5 +6691,6 @@
   "Unpair": "Eşleştirmeyi kaldır",
   "Unpairing…": "Eşleştirme kaldırılıyor…",
   "Unpair phone {{name}}?": "{{name}} telefonunun eşleştirmesi kaldırılsın mı?",
-  "The phone will need to enter a new pairing code from this computer before it can connect again.": "Telefonun yeniden bağlanabilmesi için bu bilgisayardaki yeni bir eşleştirme kodunu girmesi gerekir."
+  "The phone will need to enter a new pairing code from this computer before it can connect again.": "Telefonun yeniden bağlanabilmesi için bu bilgisayardaki yeni bir eşleştirme kodunu girmesi gerekir.",
+  "Sent from phone": "Telefondan gönderildi"
 }

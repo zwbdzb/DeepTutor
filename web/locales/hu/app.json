@@ -6690,5 +6690,6 @@
   "Unpair": "Párosítás feloldása",
   "Unpairing…": "Párosítás feloldása…",
   "Unpair phone {{name}}?": "Feloldja a(z) {{name}} telefon párosítását?",
-  "The phone will need to enter a new pairing code from this computer before it can connect again.": "A telefonnak új párosítási kódot kell beírnia erről a számítógépről, mielőtt újra csatlakozhatna."
+  "The phone will need to enter a new pairing code from this computer before it can connect again.": "A telefonnak új párosítási kódot kell beírnia erről a számítógépről, mielőtt újra csatlakozhatna.",
+  "Sent from phone": "Telefonról küldve"
 }

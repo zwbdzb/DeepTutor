@@ -46,6 +46,8 @@ export interface SessionMessage {
   }>;
   metadata?: Record<string, unknown> & {
     orphaned_failed_turn?: OrphanedFailedTurn;
+    /** 来源标记：经手机遥控上送并落盘的用户消息为 `"phone"`。 */
+    client_source?: string;
   };
   trace?: MessageTraceMetadata;
   created_at: number;

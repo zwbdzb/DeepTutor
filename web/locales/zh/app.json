@@ -6744,5 +6744,6 @@
   "Unpair": "解除配对",
   "Unpairing…": "正在解除配对…",
   "Unpair phone {{name}}?": "解除与 {{name}} 的配对？",
-  "The phone will need to enter a new pairing code from this computer before it can connect again.": "手机需要重新输入这台电脑上的新配对码才能再次连接。"
+  "The phone will need to enter a new pairing code from this computer before it can connect again.": "手机需要重新输入这台电脑上的新配对码才能再次连接。",
+  "Sent from phone": "来自手机"
 }

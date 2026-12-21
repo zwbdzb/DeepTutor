@@ -704,5 +704,6 @@
   "Unpair phone {{name}}?": "{{name}} 휴대폰의 페어링을 해제할까요?",
   "The phone will need to enter a new pairing code from this computer before it can connect again.": "휴대폰을 다시 연결하려면 이 컴퓨터에서 새 페어링 코드를 입력해야 합니다.",
   "Pairing code": "페어링 코드",
-  "Expired": "만료됨"
+  "Expired": "만료됨",
+  "Sent from phone": "휴대폰에서 보냄"
 }

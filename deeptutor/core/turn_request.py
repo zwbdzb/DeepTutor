@@ -174,6 +174,12 @@ class TurnRequest(BaseModel):
     # can then distinguish its own persisted row from identical text sent in
     # another tab without relying on clocks or stale transcript baselines.
     client_submission_id: str | None = Field(default=None, min_length=1, max_length=100)
+    # Which remote client submitted this turn when it is not the local surface.
+    # The desktop relay bridge stamps ``"phone"`` on every phone-originated
+    # ``start_turn`` / ``message`` frame, and the user row keeps it in its
+    # metadata as ``client_source`` so the transcript can mark messages written
+    # from the mobile app. Omitted (None) for desktop and web turns.
+    client_source: Literal["phone"] | None = None
     capability: str | None = "chat"
     session_id: str | None = None
     tools: list[str] | None = None

@@ -2197,6 +2197,55 @@ export interface paths {
     readonly patch?: never;
     readonly trace?: never;
   };
+  readonly "/api/imports/local-import": {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Import Local Sources
+     * @description Import selected locally-discovered sessions.
+     *
+     *     The browser sends the source + the ``session_ids`` it listed via
+     *     ``/local-sources``; we parse the transcripts on this machine and persist
+     *     them idempotently.
+     */
+    readonly post: operations["import_local_sources_api_imports_local_import_post"];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly "/api/imports/local-sources": {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /**
+     * List Local Import Sources
+     * @description Discover synchronizable agent sources on this machine (loopback only).
+     *
+     *     Currently WorkBuddy. This is the desktop-oriented counterpart of the
+     *     browser File System Access flow: no hidden-folder picking, and server-side
+     *     reads can consult the source's SQLite metadata (soft-delete flags, real
+     *     titles) that a pure file scan cannot see.
+     */
+    readonly get: operations["list_local_import_sources_api_imports_local_sources_get"];
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
   readonly "/api/knowledge-bases": {
     readonly parameters: {
       readonly query?: never;
@@ -15223,6 +15272,25 @@ export interface components {
       readonly reasoning_effort: string | null;
     };
     /**
+     * LocalImportRequest
+     * @description Selection of local sessions to import, identified by external id.
+     *
+     *     The server does the file parsing for local sources (the +client only sends
+     *     the ids it listed from ``/local-sources``), then persists through the same
+     *     idempotent path as the browser adapters.
+     */
+    readonly LocalImportRequest: {
+      /**
+       * Agent Name
+       * @default
+       */
+      readonly agent_name: string;
+      /** Session Ids */
+      readonly session_ids?: readonly string[];
+      /** Source */
+      readonly source: string;
+    };
+    /**
      * LoginRequest
      * @description Payload for the POST /login endpoint.
      */
@@ -17995,6 +18063,11 @@ export interface components {
        */
       readonly capability_once: boolean;
       /**
+       * Client Source
+       * @default null
+       */
+      readonly client_source: "phone" | null;
+      /**
        * Client Submission Id
        * @default null
        */
@@ -19451,6 +19524,8 @@ export type SchemaListImaResponse = components["schemas"]["ListImaResponse"];
 export type SchemaLlamaIndexConfigUpdate =
   components["schemas"]["LlamaIndexConfigUpdate"];
 export type SchemaLlmSelection = components["schemas"]["LLMSelection"];
+export type SchemaLocalImportRequest =
+  components["schemas"]["LocalImportRequest"];
 export type SchemaLoginRequest = components["schemas"]["LoginRequest"];
 export type SchemaManagedUpdateRequest =
   components["schemas"]["ManagedUpdateRequest"];
@@ -24705,6 +24780,80 @@ export interface operations {
         readonly "application/json": components["schemas"]["ChatHistoryImportRequest"];
       };
     };
+    readonly responses: {
+      /** @description Successful Response */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly "application/json": {
+            readonly [key: string]: unknown;
+          };
+        };
+      };
+      /** @description Validation Error */
+      readonly 422: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  readonly import_local_sources_api_imports_local_import_post: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: {
+        readonly Authorization?: string | null;
+      };
+      readonly path?: never;
+      readonly cookie?: {
+        readonly dt_token?: string | null;
+      };
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly "application/json": components["schemas"]["LocalImportRequest"];
+      };
+    };
+    readonly responses: {
+      /** @description Successful Response */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly "application/json": {
+            readonly [key: string]: unknown;
+          };
+        };
+      };
+      /** @description Validation Error */
+      readonly 422: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  readonly list_local_import_sources_api_imports_local_sources_get: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: {
+        readonly Authorization?: string | null;
+      };
+      readonly path?: never;
+      readonly cookie?: {
+        readonly dt_token?: string | null;
+      };
+    };
+    readonly requestBody?: never;
     readonly responses: {
       /** @description Successful Response */
       readonly 200: {

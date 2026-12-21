@@ -221,6 +221,7 @@ async def test_turn_runtime_replays_events_and_materializes_messages(
             "type": "start_turn",
             "content": "hello, i'm frank",
             "client_submission_id": "browser-submission-123",
+            "client_source": "phone",
             "session_id": None,
             "capability": None,
             "tools": [],
@@ -265,6 +266,8 @@ async def test_turn_runtime_replays_events_and_materializes_messages(
     assert done_event["metadata"]["user_message_id"] == user_row["id"]
     assert done_event["metadata"]["assistant_message_id"] == assistant_row["id"]
     assert user_row["metadata"]["client_submission_id"] == "browser-submission-123"
+    assert user_row["metadata"]["client_source"] == "phone"
+    assert "client_source" not in user_row["metadata"]["request_snapshot"]
     assert user_row["metadata"]["turn_id"] == turn["id"]
     assert detail["messages"][0]["metadata"]["request_snapshot"]["persona"] == "socratic"
     assert detail["messages"][0]["metadata"]["request_snapshot"]["memoryReferences"] == ["summary"]

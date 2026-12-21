@@ -6691,5 +6691,6 @@
   "Unpair": "Hủy ghép nối",
   "Unpairing…": "Đang hủy ghép nối…",
   "Unpair phone {{name}}?": "Hủy ghép nối điện thoại {{name}}?",
-  "The phone will need to enter a new pairing code from this computer before it can connect again.": "Điện thoại sẽ cần nhập mã ghép đôi mới từ máy tính này trước khi có thể kết nối lại."
+  "The phone will need to enter a new pairing code from this computer before it can connect again.": "Điện thoại sẽ cần nhập mã ghép đôi mới từ máy tính này trước khi có thể kết nối lại.",
+  "Sent from phone": "Gửi từ điện thoại"
 }

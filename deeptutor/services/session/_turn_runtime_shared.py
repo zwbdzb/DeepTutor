@@ -945,6 +945,12 @@ def _request_snapshot_metadata(
     client_submission_id = payload.get("client_submission_id")
     if isinstance(client_submission_id, str) and client_submission_id:
         metadata["client_submission_id"] = client_submission_id
+    # Phone remote control: the desktop relay bridge marks the turn it relays
+    # with ``client_source="phone"``. Kept beside the submission id (not inside
+    # the replayable snapshot) so regenerating the turn never rewrites where
+    # the original user message came from.
+    if payload.get("client_source") == "phone":
+        metadata["client_source"] = "phone"
     return metadata
 
 

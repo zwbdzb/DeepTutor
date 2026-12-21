@@ -6709,5 +6709,6 @@
   "Unpair": "Desparear",
   "Unpairing…": "Despareando…",
   "Unpair phone {{name}}?": "Desparear o telefone {{name}}?",
-  "The phone will need to enter a new pairing code from this computer before it can connect again.": "O telefone precisará digitar um novo código de pareamento deste computador antes de se conectar novamente."
+  "The phone will need to enter a new pairing code from this computer before it can connect again.": "O telefone precisará digitar um novo código de pareamento deste computador antes de se conectar novamente.",
+  "Sent from phone": "Enviado do telefone"
 }

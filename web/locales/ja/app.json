@@ -6691,5 +6691,6 @@
   "Unpair": "ペアリング解除",
   "Unpairing…": "ペアリングを解除中…",
   "Unpair phone {{name}}?": "電話 {{name}} のペアリングを解除しますか？",
-  "The phone will need to enter a new pairing code from this computer before it can connect again.": "この電話は再接続する前に、このコンピューターの新しいペアリングコードを入力する必要があります。"
+  "The phone will need to enter a new pairing code from this computer before it can connect again.": "この電話は再接続する前に、このコンピューターの新しいペアリングコードを入力する必要があります。",
+  "Sent from phone": "スマートフォンから送信"
 }

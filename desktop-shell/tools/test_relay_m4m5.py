@@ -799,8 +799,13 @@ def test_m5_bridge_02_connected_dedup_by_submission_id() -> None:
         assert _wait_until(lambda: len(rec.frames()) >= 2, timeout=5.0), rec.frames()
         time.sleep(0.4)
         got = rec.frames()
-        assert [json.loads(x).get("client_submission_id") for x in got] == ["s1", "s2"], got
-        assert got == [s1, s2], got
+        frames = [json.loads(x) for x in got]
+        assert [f.get("client_submission_id") for f in frames] == ["s1", "s2"], got
+        # 提交回合的命令帧带手机来源标记；除该协议字段外其余字段原样
+        assert all(f.get("client_source") == "phone" for f in frames), got
+        assert [
+            {k: v for k, v in f.items() if k != "client_source"} for f in frames
+        ] == [json.loads(s1), json.loads(s2)], got
     finally:
         bridge.stop()
         server.stop()
@@ -895,14 +900,20 @@ def test_m5_bridge_05_flush_send_failure_requeues() -> None:
 
     # 模拟重连：同一条命令仍在队首，这次发送成功
     assert bridge._flush_pending_commands(ws) is True
-    assert ws.sent == [raw], ws.sent
+    assert len(ws.sent) == 1, ws.sent
+    assert json.loads(ws.sent[0]) == {
+        "type": "message",
+        "client_submission_id": "sub-1",
+        "protocol_version": "2.0",
+        "client_source": "phone",
+    }, ws.sent
     assert len(bridge._pending_cmds) == 0, bridge._pending_cmds
     assert bridge._is_recent("sub-1") is True
 
     # 已发过的命令即使再次入队，flush 也会跳过（不重复执行）
     bridge._pending_cmds.append(raw)
     assert bridge._flush_pending_commands(ws) is True
-    assert ws.sent == [raw], ws.sent
+    assert len(ws.sent) == 1, ws.sent
     assert len(bridge._pending_cmds) == 0
 
     # stop() 清空待发命令

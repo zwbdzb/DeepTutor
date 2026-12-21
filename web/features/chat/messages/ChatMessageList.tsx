@@ -29,6 +29,7 @@ import {
   Pencil,
   RefreshCcw,
   RotateCcw,
+  Smartphone,
   Square,
   UserRound,
   UsersRound,
@@ -185,6 +186,8 @@ interface ChatMessageItem {
   failedSubmissionNoLlmAccess?: boolean;
   failedSubmissionNeedsReview?: boolean;
   orphanedFailedTurn?: OrphanedFailedTurn;
+  /** 这条用户消息由手机遥控上送（服务端 metadata.client_source === "phone"）。 */
+  fromPhone?: boolean;
 }
 
 interface NotebookReferenceGroup {
@@ -1782,13 +1785,26 @@ export const UserMessage = memo(function UserMessage({
         data-turn-key={turnAnchorKey(msg, index)}
         className="flex max-w-[75%] flex-col items-end gap-1.5"
       >
-        {handedTo ? (
-          <HandedToBadge kind={handedTo.kind} id={handedTo.id} agentKind={agentKinds[handedTo.id]} />
-        ) : showModeBadge ? (
-          <div className="flex justify-end pr-1">
-            <span className="text-[10px] tracking-wide text-[var(--muted-foreground)]">
-              {t(getModeBadgeLabel(msg.capability))}
-            </span>
+        {handedTo || msg.fromPhone || showModeBadge ? (
+          <div className="flex items-center justify-end gap-1.5 pr-1">
+            {msg.fromPhone ? (
+              <span
+                data-from-phone="true"
+                role="img"
+                aria-label={t("Sent from phone")}
+                title={t("Sent from phone")}
+                className="inline-flex shrink-0 items-center text-[var(--muted-foreground)]"
+              >
+                <Smartphone className="h-3 w-3" aria-hidden="true" />
+              </span>
+            ) : null}
+            {handedTo ? (
+              <HandedToBadge kind={handedTo.kind} id={handedTo.id} agentKind={agentKinds[handedTo.id]} />
+            ) : showModeBadge ? (
+              <span className="text-[10px] tracking-wide text-[var(--muted-foreground)]">
+                {t(getModeBadgeLabel(msg.capability))}
+              </span>
+            ) : null}
           </div>
         ) : null}
         {editing ? (
@@ -2615,7 +2631,7 @@ function HandedToBadge({
   const partner = usePartner(kind === "partner" ? id : null);
   const name = partner?.name ?? id;
   return (
-    <div className="flex items-center justify-end gap-1.5 pr-1 text-[11px] text-[var(--muted-foreground)]">
+    <div className="flex items-center justify-end gap-1.5 text-[11px] text-[var(--muted-foreground)]">
       <AnswererMark answerer={{ kind, id, name, agent: agentKind }} size={14} />
       <span>{t("trace.answerer.handedTo", { name })}</span>
     </div>

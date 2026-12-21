@@ -935,6 +935,19 @@
           "title": "Capability Once",
           "type": "boolean"
         },
+        "client_source": {
+          "anyOf": [
+            {
+              "const": "phone",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Client Source"
+        },
         "client_submission_id": {
           "anyOf": [
             {

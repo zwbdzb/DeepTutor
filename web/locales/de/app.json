@@ -6697,5 +6697,6 @@
   "Unpair": "Entkoppeln",
   "Unpairing…": "Wird entkoppelt…",
   "Unpair phone {{name}}?": "Smartphone {{name}} entkoppeln?",
-  "The phone will need to enter a new pairing code from this computer before it can connect again.": "Das Smartphone muss einen neuen Pairing-Code von diesem Computer eingeben, bevor es sich wieder verbinden kann."
+  "The phone will need to enter a new pairing code from this computer before it can connect again.": "Das Smartphone muss einen neuen Pairing-Code von diesem Computer eingeben, bevor es sich wieder verbinden kann.",
+  "Sent from phone": "Vom Smartphone gesendet"
 }

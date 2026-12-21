@@ -6,6 +6,14 @@ import type { StreamEvent } from '@/features/chat/model/protocol'
 import type { SessionSummary } from '@/lib/session-api'
 import { initI18n } from '@/i18n/init'
 
+// HandedToBadge reads the app-wide partner roster through this hook. Stub it so
+// the delegated-turn spec never fires a live roster fetch that resolves after
+// teardown and publishes outside act().
+vi.mock('@/hooks/usePartnerRoster', () => ({
+  usePartner: () => undefined,
+  usePartnerRoster: () => ({ partners: [], loading: false, error: false }),
+}))
+
 initI18n('en')
 
 describe('chat message feature', () => {
@@ -252,6 +260,60 @@ describe('chat message feature', () => {
     )
     await user.click(screen.getByRole('button', { name: 'Copy' }))
     expect(await screen.findByRole('button', { name: 'Could not copy' })).toBeVisible()
+  })
+})
+
+describe('phone-sourced user messages', () => {
+  it('shows a phone marker only on the user bubble that came from the phone', () => {
+    render(
+      <ChatMessageList
+        messages={[
+          { id: 1, role: 'user', content: 'Ask from the phone', parentMessageId: null, fromPhone: true },
+          { id: 2, role: 'assistant', content: 'Answer', parentMessageId: 1 },
+          { id: 3, role: 'user', content: 'Ask from the desktop', parentMessageId: 2 },
+        ]}
+        isStreaming={false}
+        onCopyAssistantMessage={vi.fn(async () => undefined)}
+        onRegenerateMessage={() => undefined}
+      />,
+    )
+
+    const markers = screen.getAllByRole('img', { name: 'Sent from phone' })
+    expect(markers).toHaveLength(1)
+    expect(markers[0]).toHaveAttribute('title', 'Sent from phone')
+    const phoneRow = screen.getByText('Ask from the phone').closest('[data-turn-key]')
+    const desktopRow = screen.getByText('Ask from the desktop').closest('[data-turn-key]')
+    expect(phoneRow?.contains(markers[0])).toBe(true)
+    expect(desktopRow?.contains(markers[0])).toBe(false)
+  })
+
+  it('keeps the marker beside the handed-to badge when the turn was delegated', () => {
+    render(
+      <ChatMessageList
+        messages={[
+          {
+            id: 1,
+            role: 'user',
+            content: 'Delegate this',
+            parentMessageId: null,
+            fromPhone: true,
+            requestSnapshot: {
+              content: 'Delegate this',
+              enabledTools: [],
+              knowledgeBases: [],
+              language: 'en',
+              config: { answer_by: 'partner:study-buddy' },
+            },
+          },
+        ]}
+        isStreaming={false}
+        onCopyAssistantMessage={vi.fn(async () => undefined)}
+        onRegenerateMessage={() => undefined}
+      />,
+    )
+
+    const marker = screen.getByRole('img', { name: 'Sent from phone' })
+    expect(marker.closest('div')).toContainElement(screen.getByText(/Handed to/))
   })
 })
 

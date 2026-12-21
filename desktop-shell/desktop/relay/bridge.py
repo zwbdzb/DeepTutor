@@ -2,10 +2,13 @@
 
 三条边界（照契约卡与方案 §3.2/§3.3，这里不重新发明）：
 
-1. **原样透传**：业务帧的字段名、字段数一个都不改。桥接层唯一允许做的改动是
-   "缺 ``protocol_version`` 时补 ``2.0``"——后端强制要求它，少了整帧被拒；而给帧
-   加自己的标记字段（比如 ``"source":"relay"``）会让 ``extra="forbid"`` 整帧拒掉，
-   报的还是校验错误，看不出是自己的锅。
+1. **原样透传 + 一个来源标记**：业务帧的字段名、字段数默认一个都不改。桥接层只允许
+   两处改动：缺 ``protocol_version`` 时补 ``2.0``——后端强制要求它，少了整帧被拒；
+   给手机提交回合的两类命令（``start_turn`` / ``message``）补协议显式字段
+   ``"client_source": "phone"``——后端据此把"这条用户消息来自手机"写进消息元数据，
+   桌面端历史记录才画得出手机图标。除这两个协议字段外**不加任何自己的键**：后端
+   ``extra="forbid"``，多一个未声明的字段整帧被拒，报的还是校验错误，看不出是自己
+   的锅。
 2. **``after_seq`` 是 exclusive**（``seq > after_seq``）：``after_seq=5`` 的意思是
    "5 我收到了，从 6 开始给我"。重放由**后端**执行
    （``sqlite_store.py:1899/1993`` 的 ``WHERE turn_id = ? AND seq > ?``），
@@ -44,6 +47,8 @@ _PENDING_COMMAND_MAX = 64
 _RECENT_ID_MAX = 1024
 _RECENT_ID_TTL = 600.0
 _COMMAND_TYPES = {"start_turn", "message", "cancel_turn"}
+# 中继上送的这两类命令会在后端落一条用户消息行；它们带上手机来源标记。
+_PHONE_SOURCE_TYPES = {"start_turn", "message"}
 
 
 def _command_identity(raw: str) -> Optional[str]:
@@ -67,7 +72,11 @@ def _command_identity(raw: str) -> Optional[str]:
 
 
 def prepare_for_backend(raw: str) -> Optional[str]:
-    """把中继来的业务帧整理成后端能接受的样子（只补 ``protocol_version``）。
+    """把中继来的业务帧整理成后端能接受的样子。
+
+    只补协议字段：缺 ``protocol_version`` 时补 ``2.0``；``start_turn`` / ``message``
+    帧补 ``client_source="phone"``（后端 ``TurnRequest`` 的显式字段，用来在历史消息里
+    标出"来自手机"）。其余字段原样保留。
 
     返回 ``None`` 表示这帧不该进后端：非法 JSON / 非对象 / ``relay.*`` 保留命名空间。
     """
@@ -85,13 +94,20 @@ def prepare_for_backend(raw: str) -> Optional[str]:
         # 走到这里说明链路有问题，记一条 warn，但不要塞给后端。
         log.warning("收到不该出现的保留帧 %s，已丢弃", frame_type)
         return None
+    changed = False
     if not payload.get("protocol_version"):
-        # 校验：缺失时补 2.0（后端只认 "2.0"）。除此之外**不加任何字段**。
+        # 校验：缺失时补 2.0（后端只认 "2.0"）。
         payload["protocol_version"] = "2.0"
-        return json.dumps(payload, ensure_ascii=False)
-    # 已经合规的帧直接回原文：不重新序列化 = 连键顺序/浮点格式都不动，
-    # "原样透传"落到字节层面（手机发的 JSON 就是后端收到的 JSON）。
-    return raw
+        changed = True
+    if frame_type in _PHONE_SOURCE_TYPES and payload.get("client_source") != "phone":
+        # 中继上送的业务帧都来自已配对的手机：给会落用户消息行的命令打来源标记。
+        payload["client_source"] = "phone"
+        changed = True
+    if not changed:
+        # 已经合规的帧直接回原文：不重新序列化 = 连键顺序/浮点格式都不动，
+        # "原样透传"落到字节层面（手机发的 JSON 就是后端收到的 JSON）。
+        return raw
+    return json.dumps(payload, ensure_ascii=False)
 
 
 class TurnBridge:

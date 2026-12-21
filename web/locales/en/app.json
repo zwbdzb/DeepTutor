@@ -6744,5 +6744,6 @@
   "Unpair": "Unpair",
   "Unpairing…": "Unpairing…",
   "Unpair phone {{name}}?": "Unpair phone {{name}}?",
-  "The phone will need to enter a new pairing code from this computer before it can connect again.": "The phone will need to enter a new pairing code from this computer before it can connect again."
+  "The phone will need to enter a new pairing code from this computer before it can connect again.": "The phone will need to enter a new pairing code from this computer before it can connect again.",
+  "Sent from phone": "Sent from phone"
 }

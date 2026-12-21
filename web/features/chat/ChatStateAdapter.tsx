@@ -70,6 +70,7 @@ import {
   repairChineseEmphasis,
 } from "@/lib/markdown-display";
 import { normalizeMessageContent } from "@/lib/message-content";
+import { isPhoneSourcedMessage } from "@/lib/message-source";
 import {
   buildVisiblePath,
   persistedBranchSelections,
@@ -408,6 +409,8 @@ export interface MessageItem {
   failedSubmissionMessage?: string;
   /** A backend failure with a saved user row and no assistant reply (#1570). */
   orphanedFailedTurn?: OrphanedFailedTurn;
+  /** 这条用户消息由手机遥控上送（服务端 metadata.client_source === "phone"）。 */
+  fromPhone?: boolean;
 }
 
 interface SessionEntry extends Omit<ChatState, "sessionKey"> {
@@ -2275,6 +2278,7 @@ export function ChatStateAdapterProvider({
             ...(message.role === "user" && message.metadata?.orphaned_failed_turn
               ? { orphanedFailedTurn: message.metadata.orphaned_failed_turn }
               : {}),
+            ...(isPhoneSourcedMessage(message) ? { fromPhone: true } : {}),
           };
         });
     },

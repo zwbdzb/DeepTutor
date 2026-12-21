@@ -7602,5 +7602,6 @@
   "Unpair": "Dissocier",
   "Unpairing…": "Dissociation…",
   "Unpair phone {{name}}?": "Dissocier le téléphone {{name}} ?",
-  "The phone will need to enter a new pairing code from this computer before it can connect again.": "Le téléphone devra saisir un nouveau code d'association depuis cet ordinateur avant de pouvoir se reconnecter."
+  "The phone will need to enter a new pairing code from this computer before it can connect again.": "Le téléphone devra saisir un nouveau code d'association depuis cet ordinateur avant de pouvoir se reconnecter.",
+  "Sent from phone": "Envoyé depuis le téléphone"
 }
