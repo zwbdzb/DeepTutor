@@ -12,27 +12,45 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = PROJECT_ROOT / "web"
 PACKAGE_DIR = PROJECT_ROOT / "deeptutor_web"
 
-# Next.js 的 standalone 输出依赖 nft 追踪文件，个别 Next 内部运行时文件会被漏拷。
-# 实测缺失 node_modules/next/dist/compiled/send/index.js 时，前端 server.js 启动即
-# 以退出码 5 结束，PC 端表现为"启动失败"。这里对已知会漏的文件做兜底补拷；补不到
-# 就让构建直接失败，避免把坏包发出去。
-_NEXT_RUNTIME_BACKFILL = (
-    "node_modules/next/dist/compiled/send",
-)
+# Next.js 的 standalone 输出靠 nft 追踪文件，会整片漏拷 node_modules/next/dist/compiled
+# 下的子包（2026-12-21 实测 16.4.5 漏了 30 个：send、semver、react、react-dom、webpack…）。
+# 缺 send 时前端启动退出码 5，缺 semver 时退出码 1（require-hook.js 的启动期映射）。
+# 这里以 web/node_modules/next/dist/compiled 为准把缺的条目全部补回，补不到就直接
+# 让构建失败，避免把坏包发出去。
+_NEXT_COMPILED_REL = "node_modules/next/dist/compiled"
+_REQUIRED_NEXT_COMPILED = ("send", "semver", "react", "react-dom")
 
 
 def _ensure_next_runtime_files(package_dir: Path, web_dir: Path) -> None:
-    for rel in _NEXT_RUNTIME_BACKFILL:
-        target = package_dir / rel
-        if (target / "index.js").exists():
-            continue
-        source = web_dir / rel
-        if (source / "index.js").exists():
-            shutil.copytree(source, target, dirs_exist_ok=True)
-            continue
+    target_root = package_dir / _NEXT_COMPILED_REL
+    source_root = web_dir / _NEXT_COMPILED_REL
+    if source_root.is_dir():
+        target_root.mkdir(parents=True, exist_ok=True)
+        for child in source_root.iterdir():
+            target = target_root / child.name
+            if child.is_dir():
+                if not target.exists():
+                    shutil.copytree(child, target)
+                    continue
+                for f in child.rglob("*"):
+                    if f.is_file():
+                        dst = target / f.relative_to(child)
+                        if not dst.exists():
+                            dst.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(f, dst)
+            elif not target.exists():
+                shutil.copy2(child, target)
+
+    missing = [
+        name
+        for name in _REQUIRED_NEXT_COMPILED
+        if not (target_root / name / "index.js").exists()
+    ]
+    if missing:
         raise SystemExit(
-            f"Missing required frontend runtime file after copying standalone build: "
-            f"{rel}/index.js. Looked under {package_dir} and {source}."
+            "Missing required frontend runtime files after copying standalone build: "
+            + ", ".join(f"{_NEXT_COMPILED_REL}/{name}/index.js" for name in missing)
+            + f". Looked under {package_dir} and {source_root}."
         )
 
 
