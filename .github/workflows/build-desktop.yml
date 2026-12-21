@@ -203,7 +203,11 @@ jobs:
           python -m pip install --upgrade setuptools wheel
           python -m venv .venv
           .\.venv\Scripts\python -m pip install --upgrade pip
-          .\.venv\Scripts\pip install pywebview pystray pillow pyinstaller
+          # websockets 不能漏：spec 的 hiddenimports 里列了 websockets / websockets.sync.client
+          # （手机遥控中继的 WS 客户端 + 本机 /ws 桥接是延迟 import，静态分析扫不到）。
+          # 漏装时 GitHub runner 上 PyInstaller 找不到它，frozen exe 运行期报
+          # "No module named 'websockets'"，本机 /ws 桥接起不来 → 配对后指令转不到后端。
+          .\.venv\Scripts\pip install pywebview pystray pillow pyinstaller "websockets==17.4"
 
       # choco 提供的是 Inno Setup 6（>=6.3），installer.iss 的语法全部兼容，
       # build.ps1 会自动探测 ISCC.exe 的安装路径。
@@ -374,7 +378,8 @@ jobs:
           python3 -m pip install --upgrade setuptools wheel
           python3 -m venv .venv
           .venv/bin/python -m pip install --upgrade pip
-          .venv/bin/pip install pywebview pystray pillow pyinstaller
+          # 同 Windows job：spec hiddenimports 需要 websockets（17.x 的 sync API 被 bridge 使用）。
+          .venv/bin/pip install pywebview pystray pillow pyinstaller "websockets==17.4"
 
       # build_runtime.py --arch：下载对应架构的 python-build-standalone + node darwin tarball。
       # **不带** --no-zip：mac 没有安装器（无 Inno），runtime.zip 必须内嵌进 .app，
