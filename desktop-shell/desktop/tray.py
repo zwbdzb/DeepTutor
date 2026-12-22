@@ -334,6 +334,23 @@ class SystemTray:
             except Exception:  # noqa: BLE001
                 log.exception("could not stop system tray")
 
+    def _refresh_menu(self) -> None:
+        """配置写入后立刻重建托盘菜单，让「可访问目录…」子菜单与勾选态生效。
+
+        pystray 的 win32 后端把菜单（含动态子菜单展开后的条目和 ``checked`` 态）
+        缓存在 HMENU 里，只有 ``update_menu()`` 才会重建；不调它的话，添加/勾选
+        完目录后要等菜单因别的原因重建才看得到变化。Windows 上该方法已由
+        ``_harden_pystray_win32`` 加固：后台线程调用会投递到托盘线程执行，
+        菜单弹出期间则延迟到菜单关闭后重建，不会打断当前菜单。
+        """
+        icon = self._icon
+        if icon is None:
+            return
+        try:
+            icon.update_menu()
+        except Exception:  # noqa: BLE001 刷新失败不影响配置生效，下次重建兜底
+            log.exception("刷新托盘菜单失败")
+
     # -- 手机遥控：M3 可访问目录 ------------------------------------------ #
     def _roots_menu(self):
         """「可访问目录…」子菜单（生成器，pystray 每次展开时调用）。"""
@@ -391,6 +408,9 @@ class SystemTray:
         except Exception:  # noqa: BLE001
             log.exception("写可访问目录配置失败：%s", path)
             return
+        # 菜单还开着（回调发生在 TrackPopupMenuEx 内）：加固钩子会把重建延后到
+        # 菜单关闭之后，下次弹出即是新勾选态。
+        self._refresh_menu()
         log.info(
             "可访问目录已%s：%s（当前生效：%s）",
             "启用" if new_state else "停用",
@@ -425,6 +445,9 @@ class SystemTray:
             log.exception("保存可访问目录失败：%s", chosen)
             dialogs.message_box(APP_NAME, f"保存可访问目录失败：\n{exc}", 0x10)
             return
+        # 后台线程：加固钩子会投递到托盘线程重建菜单，否则新目录要等下次
+        # 菜单因别的原因重建才会出现在子菜单里。
+        self._refresh_menu()
         log.info(
             "可访问目录%s：%s（当前生效：%s）",
             "已添加" if added else "已存在（已启用）",

@@ -1616,6 +1616,59 @@ def test_tray_roots_toggle() -> None:
                 os.environ[relay_config.ROOTS_ENV] = saved_env
 
 
+def test_tray_roots_change_refreshes_menu() -> None:
+    """添加/勾选目录后必须立刻重建托盘菜单。
+
+    回归：pystray win32 后端把菜单（含 ``_roots_menu`` 展开后的条目与 checked 态）
+    缓存在 HMENU 里，只有 ``icon.update_menu()`` 才会重建；此前写入配置后没有调用
+    它，表现为「添加目录后子菜单不刷新，再次操作才看到上次的目录」。
+    """
+    from unittest.mock import Mock, patch
+    from desktop import tray as tray_mod
+
+    saved_env = os.environ.pop(relay_config.ROOTS_ENV, None)
+    orig_store = relay_agent.root_store
+    with tempfile.TemporaryDirectory() as tmp:
+        first = str(Path(tmp) / "first")
+        second = str(Path(tmp) / "second")
+        os.makedirs(first)
+        os.makedirs(second)
+        relay_agent.root_store = lambda root=None: relay_config.RelayRootStore(tmp)  # type: ignore[assignment]
+        try:
+            tray = tray_mod.SystemTray(None, lambda: None)
+            tray._icon = Mock()
+
+            # 勾选/取消勾选：写盘后立刻重建（已在菜单内回调，加固钩子延迟到关闭后执行）
+            tray._toggle_root(first)
+            assert tray._icon.update_menu.call_count == 1
+            assert relay_config.RelayRootStore(tmp).known() == [(first, True)]
+
+            # 添加目录（后台线程路径）：写盘后立刻重建
+            with patch("desktop.dialogs.choose_folder", return_value=second):
+                tray._add_root_worker()
+            assert tray._icon.update_menu.call_count == 2
+            assert relay_config.RelayRootStore(tmp).known() == [
+                (first, True),
+                (second, True),
+            ]
+
+            # 菜单已销毁/刷新抛异常：不得影响保存结果，也不能把异常抛给托盘线程
+            tray._icon.update_menu.side_effect = RuntimeError("menu gone")
+            with patch("desktop.dialogs.choose_folder", return_value=second):
+                tray._add_root_worker()
+            assert tray._icon.update_menu.call_count == 3
+            assert relay_config.RelayRootStore(tmp).known() == [
+                (first, True),
+                (second, True),
+            ]
+        finally:
+            relay_agent.root_store = orig_store  # type: ignore[assignment]
+            if saved_env is None:
+                os.environ.pop(relay_config.ROOTS_ENV, None)
+            else:
+                os.environ[relay_config.ROOTS_ENV] = saved_env
+
+
 # --------------------------------------------------------------------------- #
 # runner
 # --------------------------------------------------------------------------- #
