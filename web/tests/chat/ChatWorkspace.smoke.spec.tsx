@@ -662,4 +662,46 @@ describe('ChatWorkspace smoke', () => {
       window.history.replaceState({}, '', '/')
     }
   })
+
+  it('follows a phone-created conversation from an empty new-chat draft', async () => {
+    const view = renderWorkspace()
+    await waitFor(() => expect(fixture.adapter.newSession).toHaveBeenCalled())
+
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent('thinkbuddy:remote-activity', {
+          detail: { session_id: 'phone-session-1', turn_id: 't1', type: 'stage_start' },
+        })
+      )
+    })
+
+    await waitFor(() => expect(fixture.router.replace).toHaveBeenCalled())
+    const target = String(fixture.router.replace.mock.calls.at(-1)?.[0])
+    expect(target.startsWith('/chat/phone-session-1')).toBe(true)
+    expect(fixture.router.replace.mock.calls.at(-1)?.[1]).toEqual({ scroll: false })
+    view.unmount()
+  })
+
+  it('does not hijack an already-open conversation for remote activity', async () => {
+    fixture.routeSessionId = 'open-session'
+    applyState({
+      sessionId: 'open-session',
+      messages: [{ id: 1, role: 'user', content: 'Existing question' }],
+    })
+    const view = renderWorkspace()
+    await waitFor(() => expect(fixture.adapter.loadSession).toHaveBeenCalled())
+
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent('thinkbuddy:remote-activity', {
+          detail: { session_id: 'phone-session-2', turn_id: 't2', type: 'stage_start' },
+        })
+      )
+    })
+
+    for (const call of fixture.router.replace.mock.calls) {
+      expect(String(call[0])).not.toContain('phone-session-2')
+    }
+    view.unmount()
+  })
 })

@@ -74,6 +74,7 @@ def start_worker(
     stop_event: Optional[threading.Event] = None,
     loopback_token_provider: Optional[Callable[[], str]] = None,
     roots_provider: Optional[Callable[[], list[str]]] = None,
+    on_remote_activity: Optional[Callable[[dict[str, Any]], None]] = None,
 ) -> Optional[RelayWorker]:
     """启动遥控通道（幂等）。返回 ``None`` 表示没启用（地址未配置）。
 
@@ -100,6 +101,7 @@ def start_worker(
             "stop_event": stop_event,
             "loopback_token_provider": loopback_token_provider,
             "roots_provider": roots_provider,
+            "on_remote_activity": on_remote_activity,
         }
         if _worker is not None and _worker.is_alive():
             return _worker
@@ -118,6 +120,7 @@ def start_worker(
             stop_event=stop_event,
             loopback_token_provider=loopback_token_provider,
             roots_provider=roots_provider,
+            on_remote_activity=on_remote_activity,
         )
         if not worker.start():
             return None

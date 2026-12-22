@@ -49,6 +49,11 @@ _RECENT_ID_TTL = 600.0
 _COMMAND_TYPES = {"start_turn", "message", "cancel_turn"}
 # 中继上送的这两类命令会在后端落一条用户消息行；它们带上手机来源标记。
 _PHONE_SOURCE_TYPES = {"start_turn", "message"}
+# 手机驱动的回合有进展时，壳要主动通知页面刷新。但后端事件是逐 token 推送的，
+# 每帧都推给页面等于用 evaluate_js 逐 token 轰炸 UI 线程 —— 所以这里做语义限流：
+# 一个 turn 只推"第一帧 + done/session_meta/终态 error"，其余中间帧一律不推。
+_REMOTE_ACTIVITY_TURN_MAX = 256
+_REMOTE_ACTIVITY_TYPES = {"done", "session_meta"}
 
 
 def _command_identity(raw: str) -> Optional[str]:
@@ -110,6 +115,97 @@ def prepare_for_backend(raw: str) -> Optional[str]:
     return json.dumps(payload, ensure_ascii=False)
 
 
+class RemoteActivityTracker:
+    """把手机驱动的流量收敛成"值得通知页面刷新"的语义事件（纯状态机，不碰 IO）。
+
+    背景：手机发的消息经中继直达本机后端，WebView 页面并不在监听那条链路，
+    所以页面永远不知道有手机回合在跑，表现就是"手机发了消息，电脑界面半天不更新"。
+    壳需要在有进展时推一个 ``thinkbuddy:remote-activity`` 事件给页面。
+
+    但后端回合事件是逐 token 的 ``content`` 帧：每帧都推 = 用 evaluate_js 轰炸 UI
+    线程，比不推还卡。因此只在语义节点通知：
+
+    * 某个 ``turn_id`` 的**第一帧**（页面知道"有新回合了"，可以开始拉/订阅）；
+    * ``done`` / ``session_meta``（回合收尾 / 会话元信息变化，页面应刷新落盘内容）；
+    * 终态 ``error``（``metadata.turn_terminal is True``：回合以错误结束，不会再来了）。
+
+    已见 ``turn_id`` 记在锁保护的 ``OrderedDict`` 里、上限 256 个（超出丢最旧），
+    只为去重第一帧，不追求永久记忆。非线程安全场景不需要它，但后端读循环与命令
+    发送线程都会调，所以加锁。
+    """
+
+    def __init__(self) -> None:
+        self._seen_turns: "collections.OrderedDict[str, None]" = collections.OrderedDict()
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _parse_object(raw: str) -> Optional[dict[str, Any]]:
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(payload, dict):
+            return None
+        return payload
+
+    def observe_backend(self, raw: str) -> Optional[dict[str, Any]]:
+        """观察后端 → 中继的一帧；值得通知页面时返回事件 dict，否则 ``None``。"""
+        payload = self._parse_object(raw)
+        if payload is None:
+            return None
+        raw_sid = payload.get("session_id")
+        if not isinstance(raw_sid, str) or not raw_sid.strip():
+            # 没有会话 id 的事件页面定位不到会话，推了也没用
+            return None
+        session_id = raw_sid.strip()
+        event_type = str(payload.get("type") or "")
+        metadata = payload.get("metadata")
+        terminal_error = (
+            event_type == "error"
+            and isinstance(metadata, dict)
+            and metadata.get("turn_terminal") is True
+        )
+        raw_tid = payload.get("turn_id")
+        turn_id = raw_tid.strip() if isinstance(raw_tid, str) else ""
+
+        first_frame = False
+        if turn_id:
+            with self._lock:
+                if turn_id not in self._seen_turns:
+                    self._seen_turns[turn_id] = None
+                    while len(self._seen_turns) > _REMOTE_ACTIVITY_TURN_MAX:
+                        self._seen_turns.popitem(last=False)
+                    first_frame = True
+        if not (first_frame or event_type in _REMOTE_ACTIVITY_TYPES or terminal_error):
+            return None
+        return {
+            "session_id": session_id,
+            "turn_id": turn_id,
+            "type": event_type,
+            "done": event_type == "done" or terminal_error,
+        }
+
+    def observe_command(self, raw: str) -> Optional[dict[str, Any]]:
+        """观察中继 → 后端的一帧命令；只有手机会话发起/续写消息时返回事件。"""
+        payload = self._parse_object(raw)
+        if payload is None:
+            return None
+        frame_type = str(payload.get("type") or "")
+        if frame_type not in _PHONE_SOURCE_TYPES:
+            return None
+        raw_sid = payload.get("session_id")
+        if not isinstance(raw_sid, str) or not raw_sid.strip():
+            # 手机第一条消息的 session_id 是 null（会话还没建）：这里推不出会话，
+            # 等后端第一帧事件带回真实 session_id 再通知页面。
+            return None
+        return {
+            "session_id": raw_sid.strip(),
+            "turn_id": "",
+            "type": frame_type,
+            "done": False,
+        }
+
+
 class TurnBridge:
     """本机 ``ws://127.0.0.1:<backend_port>/ws`` 的客户端（后台线程）。
 
@@ -124,12 +220,17 @@ class TurnBridge:
         stop_event: Optional[threading.Event] = None,
         token_provider: Optional[Callable[[], str]] = None,
         open_timeout: float = 3.0,
+        on_activity: Optional[Callable[[dict[str, Any]], None]] = None,
     ) -> None:
         self._port_provider = port_provider
         self._send_to_relay = send_to_relay
         self._stop = stop_event or threading.Event()
         self._token_provider = token_provider
         self._open_timeout = open_timeout
+        # 手机驱动的活动回调（壳用它推 thinkbuddy:remote-activity 给页面）；纯旁路，
+        # 为 None 或回调抛异常都不影响任何帧的转发。
+        self._on_activity = on_activity
+        self._activity = RemoteActivityTracker()
         self._outbox: "queue.Queue[Optional[str]]" = queue.Queue(maxsize=_INBOUND_MAX)
         self._connected = threading.Event()
         self._ws = None
@@ -247,7 +348,20 @@ class TurnBridge:
                 return False
             if cid is not None:
                 self._remember(cid)
+            # 帧已确认写给后端：属于"手机驱动且有进展"的命令再通知页面（旁路）
+            self._emit_activity(self._activity.observe_command(raw))
         return True
+
+    # -- 遥控活动通知辅助 --------------------------------------------------- #
+    def _emit_activity(self, event: Optional[dict[str, Any]]) -> None:
+        """把限流后的遥控活动事件交给壳回调；回调异常只记 debug，绝不打断转发。"""
+        callback = self._on_activity
+        if not event or callback is None:
+            return
+        try:
+            callback(event)
+        except Exception:  # noqa: BLE001  通知失败不能拖垮转发主链路
+            log.debug("遥控活动回调异常（忽略，不影响转发）", exc_info=True)
 
     # -- 内部 -------------------------------------------------------------- #
     def _run(self) -> None:
@@ -300,6 +414,8 @@ class TurnBridge:
                                 log.warning("后端发来二进制帧，已丢弃（%d 字节）", len(raw))
                                 continue
                             self._send_to_relay(raw)
+                            # 旁路：先原样转发，再判断这帧是否值得通知页面刷新
+                            self._emit_activity(self._activity.observe_backend(raw))
                     except Exception as exc:  # noqa: BLE001
                         if not self._stop.is_set():
                             log.info("本机 turn 通道断开（%s），稍后重连", type(exc).__name__)
@@ -356,6 +472,8 @@ class TurnBridge:
                 ws.send(prepared)
             except Exception:  # noqa: BLE001
                 break
+            # 发送成功才通知页面；重复命令上面已被 _remember 跳过，不会到这里
+            self._emit_activity(self._activity.observe_command(raw))
 
     def _drain(self) -> None:
         dropped = 0

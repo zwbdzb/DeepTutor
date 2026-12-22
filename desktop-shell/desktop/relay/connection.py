@@ -22,7 +22,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import quote
 
 from . import config as relay_config
@@ -538,6 +538,7 @@ class RelayWorker:
         stop_event: Optional[threading.Event] = None,
         loopback_token_provider: Optional[Callable[[], str]] = None,
         roots_provider: Optional[Callable[[], list[str]]] = None,
+        on_remote_activity: Optional[Callable[[dict[str, Any]], None]] = None,
     ) -> None:
         self._tickets = tickets or RelayTicketManager(
             platform_token_provider=platform_token_provider
@@ -569,6 +570,7 @@ class RelayWorker:
             send_to_relay=self._connection.send_frame,
             stop_event=self._bridge_stop,
             token_provider=loopback_token_provider,
+            on_activity=on_remote_activity,
         )
 
     # -- 对外 -------------------------------------------------------------- #

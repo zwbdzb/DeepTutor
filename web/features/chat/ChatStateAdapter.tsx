@@ -44,6 +44,7 @@ import {
 import { UnifiedTurnClient } from "@/features/chat/transport/UnifiedTurnClient";
 import { buildStartTurnInput } from "@/features/chat/controllers/buildStartTurnInput";
 import { notifySessionsChanged } from "@/lib/session-events";
+import { subscribeRemoteActivity } from "@/lib/remote-activity";
 import {
   getSession,
   replaceSubmission,
@@ -2151,7 +2152,11 @@ export function ChatStateAdapterProvider({
   // ``loadSession`` in source order) can trigger a server refresh after
   // a turn finishes without taking a stale closure of ``loadSession``.
   const loadSessionRef = useRef<
-    ((sessionId: string) => Promise<MessageItem[] | undefined>) | null
+    | ((
+        sessionId: string,
+        options?: { signal?: AbortSignal; revalidate?: boolean },
+      ) => Promise<MessageItem[] | undefined>)
+    | null
   >(null);
   const principalRef = useRef(recoveryPrincipal());
   const principalResolvedRef = useRef(principalRef.current !== null);
@@ -3037,6 +3042,130 @@ export function ChatStateAdapterProvider({
   useLayoutEffect(() => {
     loadSessionRef.current = loadSession;
   }, [loadSession]);
+
+  // Phone-driven turns are executed by the desktop shell's relay bridge
+  // against the backend, never through this tab's WebSocket, so none of their
+  // frames reach the reducer on their own. The shell announces them with
+  // REMOTE_ACTIVITY_EVENT: refresh every session list, and — when the
+  // announcement names the conversation on screen — revalidate it so the
+  // snapshot's live turn is subscribed and streamed into this page live.
+  useEffect(() => {
+    const DEBOUNCE_MS = 200;
+    const RETRY_DELAY_MS = 1200;
+    const MAX_RETRIES = 2;
+    const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    const inFlight = new Set<string>();
+    const rerun = new Set<string>();
+    const attempt = new Map<string, number>();
+    let disposed = false;
+
+    async function run(sessionId: string) {
+      const latest = stateRef.current;
+      const selected = latest.selectedKey
+        ? latest.sessions[latest.selectedKey]
+        : undefined;
+      // Only the conversation currently on screen is revalidated here; the
+      // other sessions are picked up from the freshly refreshed sidebar when
+      // the learner opens them.
+      if (!selected || selected.sessionId !== sessionId) return;
+      // A turn streaming in this tab owns the transcript; never clobber it
+      // with a snapshot fetched mid-flight.
+      if (selected.isStreaming || selected.status === "running") return;
+      if (inFlight.has(sessionId)) {
+        // A newer announcement landed while the snapshot was in flight; run
+        // once more after it settles instead of racing two loads.
+        rerun.add(sessionId);
+        return;
+      }
+      inFlight.add(sessionId);
+      try {
+        // ``revalidate: true`` fetches the snapshot without blanking the
+        // view. When the snapshot holds a live active turn, ``loadSession``
+        // marks it running and subscribes to its event log, so the phone's
+        // answer streams into this page live.
+        await loadSessionRef.current?.(sessionId, { revalidate: true });
+        attempt.delete(sessionId);
+      } catch {
+        const tries = attempt.get(sessionId) ?? 0;
+        if (tries < MAX_RETRIES) {
+          attempt.set(sessionId, tries + 1);
+          schedule(sessionId, RETRY_DELAY_MS);
+        }
+      } finally {
+        inFlight.delete(sessionId);
+        // A rerun requested mid-flight waits a beat so it reads state the
+        // just-settled load has already committed.
+        if (rerun.delete(sessionId)) schedule(sessionId, 50);
+      }
+    }
+
+    function schedule(sessionId: string, delay: number) {
+      if (disposed) return;
+      const existing = timers.get(sessionId);
+      if (existing !== undefined) clearTimeout(existing);
+      timers.set(
+        sessionId,
+        setTimeout(() => {
+          timers.delete(sessionId);
+          void run(sessionId);
+        }, delay),
+      );
+    }
+
+    const unsubscribe = subscribeRemoteActivity((detail) => {
+      // Any remote activity can move a session in the sidebar, rename it or
+      // change its unread state, so every session-list subscriber refetches.
+      notifySessionsChanged();
+      const sid =
+        typeof detail.session_id === "string" ? detail.session_id.trim() : "";
+      if (!sid) return;
+      // A fresh announcement starts a fresh retry budget.
+      attempt.delete(sid);
+      // A burst of stage events / session_meta / done collapses into one load.
+      schedule(sid, DEBOUNCE_MS);
+    });
+
+    return () => {
+      disposed = true;
+      unsubscribe();
+      timers.forEach((timer) => clearTimeout(timer));
+      timers.clear();
+    };
+  }, []);
+
+  // Focus / visibility safety net: a push emitted while the window was hidden
+  // (or before this page subscribed) would otherwise leave the open
+  // conversation stale until the next navigation. Revalidate on return.
+  useEffect(() => {
+    const THROTTLE_MS = 1500;
+    const lastRevalidatedAt = new Map<string, number>();
+    const revalidate = () => {
+      if (document.visibilityState !== "visible") return;
+      const latest = stateRef.current;
+      const selected = latest.selectedKey
+        ? latest.sessions[latest.selectedKey]
+        : undefined;
+      const sessionId = selected?.sessionId;
+      if (!sessionId) return;
+      // A live local turn is already streaming; a snapshot would clobber it.
+      if (selected.isStreaming || selected.status === "running") return;
+      // ``focus`` and ``visibilitychange`` fire together when the window is
+      // restored, so the same session revalidates at most once per window.
+      const now = Date.now();
+      const last = lastRevalidatedAt.get(sessionId);
+      if (last !== undefined && now - last < THROTTLE_MS) return;
+      lastRevalidatedAt.set(sessionId, now);
+      void loadSessionRef.current?.(sessionId, { revalidate: true }).catch(() => {});
+    };
+    window.addEventListener("focus", revalidate);
+    window.addEventListener("pageshow", revalidate);
+    document.addEventListener("visibilitychange", revalidate);
+    return () => {
+      window.removeEventListener("focus", revalidate);
+      window.removeEventListener("pageshow", revalidate);
+      document.removeEventListener("visibilitychange", revalidate);
+    };
+  }, []);
 
   useEffect(() => {
     if (typeof window === "undefined") return;

@@ -32,6 +32,7 @@ from desktop.auth import config as auth_config  # noqa: E402
 from desktop.relay import config as relay_config  # noqa: E402
 from desktop.relay.bridge import (  # noqa: E402
     AFTER_SEQ_EXCLUSIVE,
+    RemoteActivityTracker,
     TurnBridge,
     prepare_for_backend,
 )
@@ -435,6 +436,264 @@ def test_credentials_survive_logout_but_keep_device_id() -> None:
         log_line = RelayTicket(access_token="secret-a", refresh_token="secret-r",
                                device_id=device_id).redacted()
         assert "secret" not in log_line, log_line
+
+
+# --------------------------------------------------------------------------- #
+# 附加：手机驱动活动 → 页面通知（thinkbuddy:remote-activity）
+# --------------------------------------------------------------------------- #
+def test_remote_activity_tracker() -> None:
+    tracker = RemoteActivityTracker()
+
+    def backend(**fields) -> str:
+        return json.dumps(fields, ensure_ascii=False)
+
+    def content(sid, tid, seq=1, **extra):
+        frame = {"type": "content", "session_id": sid, "turn_id": tid, "seq": seq}
+        frame.update(extra)
+        return backend(**frame)
+
+    # 同一 turn 的第一帧内容：通知（done=False）；第二帧：限流掉
+    first = tracker.observe_backend(content("s1", "t1", 1))
+    assert first == {"session_id": "s1", "turn_id": "t1", "type": "content", "done": False}, first
+    assert tracker.observe_backend(content("s1", "t1", 2)) is None
+
+    # done / session_meta 是语义节点：同一 turn 也要通知
+    done = tracker.observe_backend(backend(type="done", session_id="s1", turn_id="t1", seq=3))
+    assert done == {"session_id": "s1", "turn_id": "t1", "type": "done", "done": True}, done
+    meta = tracker.observe_backend(
+        backend(type="session_meta", session_id="s1", turn_id="t1", seq=4)
+    )
+    assert meta == {
+        "session_id": "s1", "turn_id": "t1", "type": "session_meta", "done": False,
+    }, meta
+
+    # 终态 error（metadata.turn_terminal is True）→ done=True；非终态 error 不是语义节点
+    terminal = tracker.observe_backend(
+        backend(type="error", session_id="s1", turn_id="t1", seq=5,
+                metadata={"turn_terminal": True})
+    )
+    assert terminal == {"session_id": "s1", "turn_id": "t1", "type": "error", "done": True}, terminal
+    assert tracker.observe_backend(
+        backend(type="error", session_id="s1", turn_id="t1", seq=6, metadata={})
+    ) is None
+    assert tracker.observe_backend(
+        backend(type="error", session_id="s1", turn_id="t1", seq=7)
+    ) is None
+    # 非终态 error 若是该 turn 的第一帧，仍按"第一帧"通知（done=False）
+    first_error = tracker.observe_backend(
+        backend(type="error", session_id="s1", turn_id="t9", metadata={"turn_terminal": False})
+    )
+    assert first_error == {
+        "session_id": "s1", "turn_id": "t9", "type": "error", "done": False,
+    }, first_error
+
+    # 新 turn t2 的第一帧照样通知
+    t2 = tracker.observe_backend(content("s2", "t2", 1))
+    assert t2 == {"session_id": "s2", "turn_id": "t2", "type": "content", "done": False}, t2
+    assert tracker.observe_backend(content("s2", "t2", 2)) is None
+
+    # 非法输入 / 缺 session_id / 无 turn_id 的非语义帧：一律 None
+    assert tracker.observe_backend("not json") is None
+    assert tracker.observe_backend("[1,2,3]") is None
+    assert tracker.observe_backend(backend(type="content", turn_id="t3", seq=1)) is None
+    assert tracker.observe_backend(backend(type="content", session_id="  ", turn_id="t3")) is None
+    assert tracker.observe_backend(content("s1", None, 1)) is None  # 无 turn_id 且非语义
+    assert tracker.observe_backend(backend(type="content", session_id=" s1 ", turn_id=" t3 ")) == {
+        "session_id": "s1", "turn_id": "t3", "type": "content", "done": False,
+    }
+
+    # 命令方向：手机 start_turn/message 带 session_id 才通知；首条消息 session_id=null 不通知
+    cmd = tracker.observe_command(
+        json.dumps({"type": "start_turn", "session_id": "s1", "content": "你好"})
+    )
+    assert cmd == {"session_id": "s1", "turn_id": "", "type": "start_turn", "done": False}, cmd
+    assert tracker.observe_command(
+        json.dumps({"type": "start_turn", "session_id": None, "content": "你好"})
+    ) is None
+    assert tracker.observe_command(
+        json.dumps({"type": "message", "session_id": "s2", "content": "继续"})
+    ) == {"session_id": "s2", "turn_id": "", "type": "message", "done": False}
+    assert tracker.observe_command(
+        json.dumps({"type": "subscribe_turn", "session_id": "s1", "turn_id": "t1"})
+    ) is None
+    assert tracker.observe_command(
+        json.dumps({"type": "cancel_turn", "session_id": "s1", "turn_id": "t1"})
+    ) is None
+    assert tracker.observe_command("not json") is None
+    assert tracker.observe_command("[1]") is None
+
+
+def test_bridge_emits_remote_activity() -> None:
+    from _fake_ws import FakeWSServer
+
+    forwarded: list[str] = []
+    notified: list[dict] = []
+
+    def on_activity(event: dict) -> None:
+        # 记录后第一次故意抛异常：验证回调异常被吞掉、不影响转发与后续通知
+        notified.append(event)
+        if len(notified) == 1:
+            raise RuntimeError("boom from activity callback")
+
+    def on_text(conn, raw: str) -> None:
+        frame = json.loads(raw)
+        if frame.get("type") != "subscribe_turn":
+            return
+        conn.send_json({"type": "content", "session_id": "s1", "turn_id": "t1", "seq": 1})
+        conn.send_json({"type": "content", "session_id": "s1", "turn_id": "t1", "seq": 2})
+        conn.send_json({"type": "done", "session_id": "s1", "turn_id": "t1", "seq": 3})
+        conn.send_json({"type": "session_meta", "session_id": "s1", "turn_id": "t1", "seq": 4})
+        conn.send_json({"type": "content", "session_id": "s2", "turn_id": "t2", "seq": 1})
+        conn.send_json(
+            {
+                "type": "error",
+                "session_id": "s2",
+                "turn_id": "t2",
+                "seq": 2,
+                "metadata": {"turn_terminal": True},
+            }
+        )
+
+    server = FakeWSServer(on_text).start()
+    try:
+        port = server.port
+        bridge = TurnBridge(
+            port_provider=lambda: port,
+            send_to_relay=forwarded.append,
+            on_activity=on_activity,
+        )
+        bridge.start()
+        try:
+            deadline = time.monotonic() + 5
+            while not bridge.connected and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert bridge.connected, "bridge 没连上本地假后端"
+
+            bridge.offer(
+                json.dumps(
+                    {
+                        "type": "subscribe_turn",
+                        "turn_id": "t1",
+                        "after_seq": 0,
+                        "protocol_version": "2.0",
+                    }
+                )
+            )
+            deadline = time.monotonic() + 5
+            while (
+                len(notified) < 5 or len(forwarded) < 6
+            ) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert len(notified) >= 5, f"只收到 {len(notified)} 条通知：{notified!r}"
+            assert len(forwarded) >= 6, f"只转发了 {len(forwarded)} 帧：{forwarded!r}"
+        finally:
+            bridge.stop()
+    finally:
+        server.stop()
+
+    assert notified == [
+        {"session_id": "s1", "turn_id": "t1", "type": "content", "done": False},
+        {"session_id": "s1", "turn_id": "t1", "type": "done", "done": True},
+        {"session_id": "s1", "turn_id": "t1", "type": "session_meta", "done": False},
+        {"session_id": "s2", "turn_id": "t2", "type": "content", "done": False},
+        {"session_id": "s2", "turn_id": "t2", "type": "error", "done": True},
+    ], notified
+    # 透传语义不变：后端 6 帧全部原样转发给中继（回调抛异常也没断）
+    assert len(forwarded) == 6, forwarded
+    assert [json.loads(x)["seq"] for x in forwarded] == [1, 2, 3, 4, 1, 2], forwarded
+
+
+def test_main_notify_remote_activity() -> None:
+    from desktop import main as main_mod
+
+    orig = list(main_mod.webview_windows)
+    bad_calls: list[str] = []
+    good_calls: list[str] = []
+
+    class _FakeWindow:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def evaluate_js(self, js: str) -> None:
+            if self.name == "bad":
+                bad_calls.append(js)
+                raise RuntimeError("window gone")
+            good_calls.append(js)
+
+    try:
+        main_mod.webview_windows[:] = [_FakeWindow("bad"), _FakeWindow("good")]
+        main_mod._notify_remote_activity(
+            {"session_id": "s1", "turn_id": "t1", "type": "done", "done": True}
+        )
+        assert len(bad_calls) == 1, "坏窗口也要尝试推送"
+        assert len(good_calls) == 1, f"好窗口应收到恰好 1 条 JS，实际 {len(good_calls)}"
+        js = good_calls[0]
+        assert "thinkbuddy:remote-activity" in js, js
+        assert '"session_id": "s1"' in js, js
+        assert js.startswith("window.dispatchEvent(new CustomEvent("), js
+        assert '"done": true' in js, js
+
+        # 非 dict 负载不崩，按 {} 处理
+        main_mod._notify_remote_activity(None)  # type: ignore[arg-type]
+        assert len(good_calls) == 2, good_calls
+        assert "detail: {}" in good_calls[1], good_calls[1]
+    finally:
+        main_mod.webview_windows[:] = orig
+    assert main_mod.REMOTE_ACTIVITY_EVENT == "thinkbuddy:remote-activity"
+
+
+def test_start_worker_wiring_passes_on_remote_activity() -> None:
+    from desktop import relay as relay_agent
+
+    saved_worker = relay_agent._worker
+    saved_last = relay_agent._last_kwargs
+    saved_pairing = relay_agent._pairing
+    saved_provider = relay_agent._platform_token_provider
+    orig_cls = relay_agent.RelayWorker
+
+    instances: list = []
+    alive = {"v": True}
+
+    class _FakeWorker:
+        def __init__(self, **kwargs) -> None:
+            self.kwargs = kwargs
+            self.state = type("S", (), {"stopped_reason": ""})()
+            instances.append(self)
+
+        def start(self) -> bool:
+            return True
+
+        def is_alive(self) -> bool:
+            return alive["v"]
+
+    def cb(_event: dict) -> None:
+        pass
+
+    relay_agent.RelayWorker = _FakeWorker  # type: ignore[assignment]
+    try:
+        worker = relay_agent.start_worker(
+            port_provider=lambda: 0,
+            base_provider=lambda: "",
+            on_remote_activity=cb,
+        )
+        assert worker is instances[0], "start_worker 应返回新构造的 worker"
+        assert instances[0].kwargs["on_remote_activity"] is cb
+        assert relay_agent._last_kwargs["on_remote_activity"] is cb
+        assert relay_agent._worker is worker
+
+        # worker 死后 ensure_worker 用 _last_kwargs 重建：回调必须跟着保留
+        alive["v"] = False
+        rebuilt = relay_agent.ensure_worker()
+        assert rebuilt is not None and len(instances) == 2, instances
+        assert rebuilt is not worker
+        assert instances[1].kwargs["on_remote_activity"] is cb
+        assert relay_agent._last_kwargs["on_remote_activity"] is cb
+    finally:
+        relay_agent.RelayWorker = orig_cls  # type: ignore[assignment]
+        relay_agent._worker = saved_worker
+        relay_agent._last_kwargs = saved_last
+        relay_agent._pairing = saved_pairing
+        relay_agent._platform_token_provider = saved_provider
 
 
 # --------------------------------------------------------------------------- #

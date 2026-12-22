@@ -438,6 +438,29 @@ class Api:
 webview_windows: list = []
 _shared: dict = {"proc": None}  # the live DeepTutorProcess
 
+# 手机驱动的回合有进展时，壳用这个 CustomEvent 名通知页面（detail 是 JSON 对象：
+# {"session_id", "turn_id", "type", "done"}）。页面监听它去刷新/拉取最新内容。
+REMOTE_ACTIVITY_EVENT = "thinkbuddy:remote-activity"
+
+
+def _notify_remote_activity(payload: dict) -> None:
+    """把手机驱动的回合活动推给**所有** WebView 窗口（CustomEvent，非 toast）。
+
+    与 :meth:`Api.toast` 不同：这里不命中第一个窗口就返回，而是逐个窗口都推一遍；
+    单个窗口未就绪/已关闭只跳过该窗口并记 debug，不影响其它窗口，也绝不向调用方抛
+    （调用方是 relay 的后台线程，通知失败不能影响转发）。
+    """
+    if not isinstance(payload, dict):
+        payload = {}
+    event = json.dumps(REMOTE_ACTIVITY_EVENT)
+    detail = json.dumps(payload, ensure_ascii=False)
+    js = "window.dispatchEvent(new CustomEvent(%s, { detail: %s }));" % (event, detail)
+    for w in list(webview_windows):
+        try:
+            w.evaluate_js(js)
+        except Exception:  # noqa: BLE001  窗口还没就绪 / 已关闭
+            log.debug("推送遥控活动事件失败（忽略）", exc_info=True)
+
 
 def _reload_page() -> None:
     """登录成功后刷新应用页面，让 DeepTutor 重新读取刚写入的模型目录。"""
@@ -881,6 +904,8 @@ def bootstrap(window, api: Api, auth: AuthManager) -> None:
             relay_worker = relay_agent.start_worker(
                 port_provider=lambda: int(getattr(_shared.get("proc"), "backend_port", 0) or 0),
                 platform_token_provider=auth.telemetry_access_token,
+                # 手机回合有活动时推 thinkbuddy:remote-activity 给页面，让页面及时刷新
+                on_remote_activity=_notify_remote_activity,
             )
             if relay_worker is not None:
                 _shared["relay_worker"] = relay_worker

@@ -6,6 +6,10 @@ import { ResourceReuseContext, useResourceReusePolicy } from "@/components/chat/
 import { retainedKnowledgeBases } from "@/lib/resource-reuse";
 import { knowledgeBaseRef } from "@/lib/knowledge-helpers";
 import { navigateTask, scopedUrl } from "@/lib/workspace-scope";
+import {
+  shouldFollowRemoteSession,
+  subscribeRemoteActivity,
+} from "@/lib/remote-activity";
 import { watchingRoute } from "@/lib/learning-routes";
 
 import { useChatWorkspaces } from "@/hooks/useChatWorkspaces";
@@ -324,6 +328,21 @@ export default function ChatWorkspace() {
   } = useChatStateAdapter();
 
   const entrySessionId = useRef(state.sessionId);
+  // Latest route + draft snapshot for the remote-activity listener below. That
+  // subscription is mounted once, so it reads what is on screen through this
+  // ref instead of a stale closure.
+  const remoteFollowRef = useRef({
+    sessionIdParam,
+    sessionId: state.sessionId,
+    messageCount: state.messages.length,
+    workspaceId: state.workspaceId,
+  });
+  remoteFollowRef.current = {
+    sessionIdParam,
+    sessionId: state.sessionId,
+    messageCount: state.messages.length,
+    workspaceId: state.workspaceId,
+  };
   const [replyLanguageSavingKey, setReplyLanguageSavingKey] = useState<string | null>(null);
   const replyLanguageSaveRef = useRef<{ key: string; pending: Promise<void> } | null>(null);
   const handleReplyLanguageChange = useCallback((value: string) => {
@@ -1432,6 +1451,33 @@ export default function ChatWorkspace() {
       });
     }
   }, [state.sessionId, state.workspaceId, sessionIdParam, router]);
+
+  // The desktop shell relays phone-driven activity to this page. A phone
+  // conversation created on this PC's behalf is followed only when the page
+  // sits on an empty new-chat draft; an already-open conversation is never
+  // hijacked (ChatStateAdapter refreshes the sidebar and the matching session
+  // in place, and streams its live turn into this page).
+  useEffect(() => {
+    return subscribeRemoteActivity((detail) => {
+      const target =
+        typeof detail.session_id === "string" ? detail.session_id.trim() : "";
+      if (!target) return;
+      const current = remoteFollowRef.current;
+      if (
+        !shouldFollowRemoteSession({
+          sessionIdParam: current.sessionIdParam,
+          sessionId: current.sessionId,
+          messageCount: current.messageCount,
+        })
+      ) {
+        return;
+      }
+      router.replace(
+        scopedUrl(`/chat/${encodeURIComponent(target)}`, current.workspaceId || ""),
+        { scroll: false },
+      );
+    });
+  }, [router]);
 
   useEffect(() => {
     setActiveSessionId(state.sessionId || sessionIdParam || null);
