@@ -124,6 +124,14 @@
       "class_path": "deeptutor.tools.learning_journal_tools:LearningUpdateTool",
       "order": 27
     },
+    "host_list": {
+      "class_path": "deeptutor.tools.host_files:HostListTool",
+      "order": 29
+    },
+    "host_read": {
+      "class_path": "deeptutor.tools.host_files:HostReadTool",
+      "order": 30
+    },
     "exec": {
       "class_path": "deeptutor.tools.exec_tool:ExecTool",
       "order": 31

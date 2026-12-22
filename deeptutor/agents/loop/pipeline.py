@@ -80,6 +80,7 @@ from deeptutor.runtime.registry.deferred_tools import DeferredToolLoader
 from deeptutor.runtime.registry.tool_registry import get_tool_registry
 from deeptutor.runtime.stream_bus import StreamBus
 from deeptutor.services.config import get_chat_params
+from deeptutor.services.host_access import HOST_FILE_TOOL_NAMES, is_phone_turn
 from deeptutor.services.llm import (
     get_llm_config,
     get_token_limit_kwargs,  # noqa: F401  (re-exported for tests)
@@ -873,6 +874,13 @@ class AgenticLoopPipeline:
         lookup_get = getattr(self.tool_lookup, "get", None)
         if callable(lookup_get) and lookup_get("workspace_export") is not None:
             composed.append("workspace_export")
+        # Phone-remote turns (client_source="phone") may inspect the computer
+        # directories the user authorized from the desktop tray. Ordinary
+        # desktop/web turns never see these tools.
+        if is_phone_turn(context):
+            for host_tool in HOST_FILE_TOOL_NAMES:
+                if callable(lookup_get) and lookup_get(host_tool) is not None:
+                    composed.append(host_tool)
         return list(dict.fromkeys(composed))
 
     def _mastery_nav_available(self, context: UnifiedContext) -> bool:
@@ -965,7 +973,33 @@ class AgenticLoopPipeline:
             )
             if extra_block is not None:
                 blocks.append(extra_block)
+        host_block = self._host_files_system_block(context, enabled_tools)
+        if host_block is not None:
+            blocks.append(host_block)
         return blocks
+
+    def _host_files_system_block(
+        self,
+        context: UnifiedContext,
+        enabled_tools: list[str] | None = None,
+    ) -> PromptBlock | None:
+        """Phone-remote host directory rules, only when those tools mounted.
+
+        The block lists the currently authorized directories, so it lives in
+        ``RUNTIME_BLOCK_NAMES`` as the ``host_files`` runtime snapshot: an
+        authorization change appends a new snapshot after the cached prefix
+        instead of rewriting history.
+        """
+        if not is_phone_turn(context):
+            return None
+        if enabled_tools is not None and "host_list" not in enabled_tools:
+            return None
+        from deeptutor.agents._shared.host_files_prompt import host_files_system_note
+
+        content = host_files_system_note(language=self.language)
+        if not content:
+            return None
+        return PromptBlock("host_files", content)
 
     def _capability_pre_loop_seed(self, context: UnifiedContext) -> str:
         seeds = [
@@ -1498,6 +1532,9 @@ class AgenticLoopPipeline:
                 "_source_session_id": context.session_id,
                 "_source_turn_id": str(context.metadata.get("turn_id", "")),
             }
+        if tool_name in HOST_FILE_TOOL_NAMES:
+            # Reply/error copy language is server-owned, like workspace tools.
+            return {**args, "_language": self.language}
         runtime_workspace = context.runtime.workspace
         if runtime_workspace is not None:
             task_dir = None

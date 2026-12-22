@@ -1,0 +1,6 @@
+short_description: "Read a text file inside a directory the user authorized on this computer (read-only, phone remote turns only)."
+when_to_use: "When you need the contents of a text file inside an authorized directory on this computer."
+input_format: "`path` — an absolute path inside an authorized directory; optional `offset` (character offset) and `limit` (maximum characters to return)."
+guideline: "Use host_list first to confirm the file path; read large files in pages with offset/limit."
+note: "Binary files and files over 5 MB are refused; unauthorized paths return \"该目录未授权\" (directory not authorized)."
+phase: "exploration"

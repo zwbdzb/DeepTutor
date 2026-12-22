@@ -78,6 +78,14 @@ _TOOL_DESCRIPTIONS: dict[str, dict[str, str]] = {
         "en": "Generate short videos from a text prompt with the configured model.",
         "zh": "用已配置的模型，根据文字描述生成短视频。",
     },
+    "host_list": {
+        "en": "List the computer directories the user authorized (read-only, phone remote turns only).",
+        "zh": "列出电脑上用户已授权的目录及其中文件（只读，仅手机遥控回合）。",
+    },
+    "host_read": {
+        "en": "Read a text file inside an authorized computer directory (read-only, phone remote turns only).",
+        "zh": "读取电脑上已授权目录内的文本文件（只读，仅手机遥控回合）。",
+    },
 }
 
 

@@ -304,6 +304,9 @@ async def test_turn_runtime_replays_events_and_materializes_messages(
         {"book_id": "book-1", "page_ids": ["page-1"]}
     ]
     assert captured["metadata"]["mastery_path_id"] == "path-1"
+    # The turn source reaches the pipeline context so phone turns mount the
+    # read-only host directory tools; it stays out of request_snapshot.
+    assert captured["metadata"]["client_source"] == "phone"
     assert detail["messages"][1]["content"] == "Hello Frank"
     assert detail["preferences"] == {
         "capability": "chat",

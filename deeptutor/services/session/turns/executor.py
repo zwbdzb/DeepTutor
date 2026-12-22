@@ -1042,6 +1042,13 @@ class TurnExecutor:
                     "history_token_count": history_result.token_count,
                     "history_budget": history_result.budget,
                     "reply_language_fixed": bool(payload.get("_reply_language_fixed")),
+                    # Where this turn came from ("phone" for the phone remote).
+                    # The chat pipeline uses it to mount the read-only host
+                    # directory tools and their system block on phone turns
+                    # only. Deliberately NOT part of request_snapshot: a
+                    # regenerated turn keeps the source persisted on its user
+                    # row and does not replay it through the model request.
+                    "client_source": payload.get("client_source"),
                     "turn_id": turn_id,
                     "question_followup_context": followup_question_context or {},
                     "side_chat_context": side_chat_context or {},

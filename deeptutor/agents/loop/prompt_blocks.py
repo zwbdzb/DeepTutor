@@ -36,6 +36,9 @@ RUNTIME_BLOCK_NAMES = frozenset(
         "tools",
         "knowledge_base_note",
         "extended_tools",
+        # Phone-remote host directory rules: the authorized-root list can change
+        # from the desktop tray between turns, so it is replayed as a snapshot.
+        "host_files",
     }
 )
 

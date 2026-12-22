@@ -1,0 +1,6 @@
+short_description: "读取电脑上用户已授权目录内的文本文件（只读，仅手机遥控回合可用）。"
+when_to_use: "需要查看已授权目录内某个文本文件的内容时使用。"
+input_format: "`path` — 已授权目录内的绝对路径；可选 `offset`（字符偏移）与 `limit`（最多返回的字符数）。"
+guideline: "先用 host_list 确认文件路径；较大的文件用 offset/limit 分段读取。"
+note: "二进制文件和超过 5 MB 的文件无法读取；未授权路径返回「该目录未授权」。"
+phase: "exploration"
