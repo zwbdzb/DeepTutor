@@ -870,3 +870,72 @@ async def test_workspace_default_only_fills_an_absent_conversation_choice(
     _ = [event async for event in service.subscribe_turn(turn["id"])]
     assert (await store.get_session(session["id"]))["preferences"]["knowledge_bases"] == []
     assert defaults.call_count == (1 if choice is None else 0)
+
+
+@pytest.mark.asyncio
+async def test_phone_turn_does_not_inherit_the_default_kb(submission_service, monkeypatch):
+    """A phone relay frame never carries a KB picker.
+
+    Omitting ``knowledge_bases`` from a phone ``start_turn`` must mean an empty
+    conversation selection, not "untouched chat" workspace-default inheritance:
+    the inherited ref would otherwise be persisted into the session preferences
+    and shown as an attached resource in the desktop composer.
+    """
+    from unittest.mock import Mock
+
+    from deeptutor.services.workspace import knowledge
+
+    defaults = Mock(return_value=["account:kb:physics"])
+    monkeypatch.setattr(knowledge, "inherited_chat_knowledge_bases", defaults)
+    service, store, _, _, calls = submission_service
+    session, turn = await service.start_turn(
+        {
+            "content": "手机发来的消息",
+            "client_source": "phone",
+            "client_submission_id": "phone-new-chat",
+        }
+    )
+    _ = [event async for event in service.subscribe_turn(turn["id"])]
+
+    assert defaults.call_count == 0
+    assert calls["knowledge_bases"] == []
+    assert (await store.get_session(session["id"]))["preferences"]["knowledge_bases"] == []
+    messages = await store.get_messages(session["id"])
+    assert messages[0]["metadata"]["client_source"] == "phone"
+    assert messages[0]["metadata"]["request_snapshot"]["knowledgeBases"] == []
+
+
+@pytest.mark.asyncio
+async def test_phone_turn_keeps_an_existing_conversation_kb_selection(
+    submission_service, monkeypatch
+):
+    from unittest.mock import Mock
+
+    from deeptutor.services.workspace import knowledge
+
+    defaults = Mock(return_value=["account:kb:physics"])
+    monkeypatch.setattr(knowledge, "inherited_chat_knowledge_bases", defaults)
+    service, store, _, _, calls = submission_service
+    session, turn = await service.start_turn(
+        {
+            "content": "桌面选中的知识库",
+            "knowledge_bases": ["user-picked"],
+            "client_submission_id": "desktop-kb",
+        }
+    )
+    _ = [event async for event in service.subscribe_turn(turn["id"])]
+    _, turn = await service.start_turn(
+        {
+            "session_id": session["id"],
+            "content": "手机继续问",
+            "client_source": "phone",
+            "client_submission_id": "phone-continue",
+        }
+    )
+    _ = [event async for event in service.subscribe_turn(turn["id"])]
+
+    assert defaults.call_count == 0
+    assert calls["knowledge_bases"] == ["user-picked"]
+    assert (await store.get_session(session["id"]))["preferences"]["knowledge_bases"] == [
+        "user-picked"
+    ]

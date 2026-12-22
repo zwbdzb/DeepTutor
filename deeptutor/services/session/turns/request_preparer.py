@@ -284,6 +284,17 @@ class TurnRequestPreparer:
         if "knowledge_bases" not in payload:
             if "knowledge_bases" in preferences:
                 payload["knowledge_bases"] = list(preferences["knowledge_bases"] or [])
+            elif payload.get("client_source") == "phone":
+                # The relay's phone frame carries no knowledge-base picker
+                # state at all. Treat that omission as an explicit empty
+                # selection for a new conversation instead of inheriting the
+                # account/workspace default: otherwise a phone-started chat
+                # persists the default into its durable preferences and the
+                # desktop composer shows a knowledge base as an attached
+                # resource (and grounds every later turn in it) that nobody
+                # picked. A conversation that already selected KBs on the
+                # desktop keeps them through the branch above.
+                payload["knowledge_bases"] = []
             else:
                 from deeptutor.services.workspace.context import workspace_context
                 from deeptutor.services.workspace.knowledge import inherited_chat_knowledge_bases
