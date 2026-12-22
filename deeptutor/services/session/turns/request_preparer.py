@@ -1257,6 +1257,19 @@ class TurnRequestPreparer:
                 elif snapshot_key in snapshot:
                     payload[field] = snapshot[snapshot_key]
 
+        # Phone remote: the relay stamps ``client_source="phone"`` on the user
+        # row's metadata (kept outside request_snapshot, which stays a pure
+        # model-request replay). Regenerate and Resend build a brand-new payload
+        # that never carries the field, so without this the re-run would be
+        # treated as an ordinary turn and lose the read-only host directory
+        # tools. Recover it from the persisted source; an explicit override
+        # still wins.
+        client_source = overrides.get("client_source")
+        if client_source is None and isinstance(metadata, dict):
+            client_source = metadata.get("client_source")
+        if client_source == "phone":
+            payload["client_source"] = "phone"
+
         # Validate the complete replay request before removing the answer it
         # supersedes. A malformed stored snapshot or override must leave the
         # visible conversation intact so the learner can retry safely.

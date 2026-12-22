@@ -540,6 +540,66 @@ class TestRegenerateLastTurn:
             {"book_id": "book-1", "page_ids": ["page-1"]}
         ]
 
+    @pytest.mark.parametrize("replay_snapshot", [False, True])
+    def test_regenerate_recovers_phone_client_source_from_user_row(
+        self, store: SQLiteSessionStore, replay_snapshot: bool
+    ) -> None:
+        """Regenerate/Resend must keep the phone origin of the original turn.
+
+        The relay stamps ``client_source="phone"`` on the user row metadata
+        (outside request_snapshot). The re-run payload is built from scratch, so
+        without recovering it the turn would be treated as an ordinary desktop
+        turn and lose the read-only host directory tools.
+        """
+        sid, _, _ = _seed_session(
+            store,
+            user_metadata={"client_source": "phone", "request_snapshot": {"language": "zh"}},
+        )
+        runtime = TurnRuntimeManager(store=store)
+        recorder = _FakeStartTurnRecorder(store)
+
+        with patch.object(runtime, "start_turn", new=recorder):
+            asyncio.run(
+                runtime.regenerate_last_turn(
+                    sid,
+                    overrides={"replay_snapshot": True} if replay_snapshot else None,
+                )
+            )
+
+        from deeptutor.core.turn_request import TurnRequest
+
+        payload = recorder.calls[0]
+        assert payload["client_source"] == "phone"
+        TurnRequest.model_validate(payload)
+        # The source stays on the row metadata, never inside the replay snapshot.
+        assert "client_source" not in (payload.get("request_snapshot") or {})
+
+    @pytest.mark.parametrize(
+        "user_metadata",
+        [None, {"request_snapshot": {"language": "zh"}}, {"client_source": "desktop"}],
+    )
+    def test_regenerate_without_phone_source_omits_client_source(
+        self, store: SQLiteSessionStore, user_metadata: dict[str, Any] | None
+    ) -> None:
+        sid, _, _ = _seed_session(store, user_metadata=user_metadata)
+        runtime = TurnRuntimeManager(store=store)
+        recorder = _FakeStartTurnRecorder(store)
+
+        with patch.object(runtime, "start_turn", new=recorder):
+            asyncio.run(runtime.regenerate_last_turn(sid))
+
+        assert "client_source" not in recorder.calls[0]
+
+    def test_regenerate_explicit_phone_override_wins(self, store: SQLiteSessionStore) -> None:
+        sid, _, _ = _seed_session(store)
+        runtime = TurnRuntimeManager(store=store)
+        recorder = _FakeStartTurnRecorder(store)
+
+        with patch.object(runtime, "start_turn", new=recorder):
+            asyncio.run(runtime.regenerate_last_turn(sid, overrides={"client_source": "phone"}))
+
+        assert recorder.calls[0]["client_source"] == "phone"
+
     def test_replays_mastery_path_from_request_snapshot(self, store: SQLiteSessionStore) -> None:
         sid, _, _ = _seed_session(
             store,
