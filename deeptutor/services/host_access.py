@@ -53,6 +53,7 @@ MAX_READ_LIMIT = 100_000
 MAX_READ_BYTES = 5 * 1024 * 1024
 
 _WIN_DEVICE_RE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$", re.IGNORECASE)
+_WINDOWS_ABS_ROOT_RE = re.compile(r"^[A-Za-z]:[\\/]")
 
 
 # --------------------------------------------------------------------------- #
@@ -106,6 +107,12 @@ def _clean_roots(values: Any) -> list[str]:
             continue
         text = value.strip()
         if not text:
+            continue
+        # Only absolute roots are usable: a relative entry would resolve
+        # against whatever cwd a later request happens to run in. Drive-letter
+        # paths stay accepted even when the host is not Windows so the shared
+        # config format and its tests behave the same everywhere.
+        if not os.path.isabs(text) and not _WINDOWS_ABS_ROOT_RE.match(text):
             continue
         try:
             key = os.path.normcase(os.path.abspath(text))

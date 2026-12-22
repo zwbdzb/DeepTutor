@@ -124,3 +124,14 @@ def test_is_phone_turn_only_matches_phone_client_source() -> None:
     assert is_phone_turn(UnifiedContext(metadata={})) is False
     assert is_phone_turn(UnifiedContext(metadata={"client_source": "desktop"})) is False
     assert is_phone_turn(object()) is False
+
+
+def test_relative_roots_are_ignored(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    root = tmp_path / "desktop-root"
+    _write_config(root, {"roots": [{"path": ".", "enabled": True}, {"path": "D:\\"}]})
+    assert resolve_allowed_roots(root) == ["D:\\"]
+
+    monkeypatch.setenv(ROOTS_ENV, os.pathsep.join([".", "relative/dir", "D:\\"]))
+    assert resolve_allowed_roots(root) == ["D:\\"]

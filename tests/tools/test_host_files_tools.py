@@ -156,6 +156,26 @@ async def test_host_read_returns_text_and_paginates(
 
 
 @pytest.mark.asyncio
+async def test_host_read_offset_past_end_is_not_reported_as_empty_file(
+    monkeypatch: pytest.MonkeyPatch, allowed: Path
+) -> None:
+    target = allowed / "note.txt"
+    target.write_text("abcdef", encoding="utf-8")
+    _authorize(monkeypatch, allowed)
+
+    beyond = await HostReadTool().execute(path=str(target), offset=99, _language="zh")
+    assert beyond.success is True
+    assert "超出文件长度" in beyond.content
+    assert "文件为空" not in beyond.content
+
+    empty = allowed / "empty.txt"
+    empty.write_text("", encoding="utf-8")
+    empty_result = await HostReadTool().execute(path=str(empty), _language="zh")
+    assert empty_result.success is True
+    assert "文件为空" in empty_result.content
+
+
+@pytest.mark.asyncio
 async def test_host_read_rejects_path_outside_authorized_roots(
     monkeypatch: pytest.MonkeyPatch, allowed: Path, tmp_path: Path
 ) -> None:

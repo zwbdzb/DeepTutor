@@ -188,10 +188,10 @@ class HostReadTool(_PromptHintsMixin, BaseTool):
             content = chunk
             if result["truncated"]:
                 content = f"{chunk}\n\n{_truncation_note(result, language)}"
-        else:
+        elif result["total_chars"] == 0:
             content = "(文件为空)" if language == "zh" else "(empty file)"
-            if result["truncated"] is False and result["offset"] > 0:
-                content = f"{content}\n\n{_truncation_note(result, language)}"
+        else:
+            content = _truncation_note(result, language)
         metadata = {
             "authorized_roots": result["authorized_roots"],
             "host_read": {key: value for key, value in result.items() if key != "content"},
