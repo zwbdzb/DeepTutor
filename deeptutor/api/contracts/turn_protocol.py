@@ -222,6 +222,10 @@ class ProtocolErrorEvent(WireModel):
     retryable: bool = False
     session_id: str = ""
     turn_id: str = ""
+    # 多手机归属（v2）：start_turn 被拒时回传提交里的 client_submission_id，
+    # 手机据此只让发起方展示失败、不让同连一台电脑的其它手机误报。
+    # 空串 = 请求里没带（老手机/非 start_turn 命令）；unified_ws 只在非空时写入该键。
+    client_submission_id: str = ""
     protocol_version: Literal["2.0"] = PROTOCOL_VERSION
 
 

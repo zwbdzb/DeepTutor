@@ -244,11 +244,16 @@ async def test_turn_runtime_replays_events_and_materializes_messages(
 
     # session_meta may arrive after `done` from the title generator —
     # filter it out so the timing race doesn't flake the assertion.
-    assert [e["type"] for e in events if e["type"] != "session_meta"] == [
+    ordered = [e for e in events if e["type"] != "session_meta"]
+    assert [e["type"] for e in ordered] == [
         "session",
         "content",
         "done",
     ]
+    # v2 多手机归属：每个 turn 只有首帧回传 client_submission_id（手机据此认领 turn_id），
+    # 后续帧不带，避免「所有帧都像新提交」。
+    assert ordered[0]["metadata"]["client_submission_id"] == "browser-submission-123"
+    assert all("client_submission_id" not in e["metadata"] for e in ordered[1:])
     done_event = next(e for e in events if e["type"] == "done")
     assert done_event["metadata"]["status"] == "completed"
     assert captured["consult_partner_id"] == requested.get("consult_partner_id")

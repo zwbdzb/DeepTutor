@@ -696,6 +696,20 @@ class TurnLifecycle:
                 event.metadata = {**event.metadata, "status": "completed"}
         event.session_id = execution.session_id
         event.turn_id = execution.turn_id
+        # 多手机归属（v2）：每个 turn 的**首帧**回传发起方提交时带的
+        # ``client_submission_id``，手机据此把 turn_id 认领到自己的那次提交
+        # （中继是哑管道 + 广播，多台手机同时连同一台电脑时只有收到自己
+        # 提交 id 的手机才渲染/推进游标）。只在首帧写：后续帧不带，避免
+        # 「所有帧都像新提交」的误导；旧 PC 不带该键时手机退化为全量渲染。
+        # 必须在 ``publish_event`` 与序列化之前写入。
+        if (
+            execution.next_seq == 1
+            and not execution.events
+            and "client_submission_id" not in event.metadata
+        ):
+            submission_id = execution.payload.get("client_submission_id")
+            if isinstance(submission_id, str) and submission_id:
+                event.metadata = {**event.metadata, "client_submission_id": submission_id}
         payload = event.to_dict()
         if self.coordinator is not None and execution.lease is not None:
             payload = await self.coordinator.publish_event(execution.turn_id, payload)

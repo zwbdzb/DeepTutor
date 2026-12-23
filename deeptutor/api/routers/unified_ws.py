@@ -80,17 +80,21 @@ async def unified_websocket(ws: WebSocket) -> None:
         session_id: str = "",
         turn_id: str = "",
         retryable: bool = False,
+        client_submission_id: str = "",
     ) -> None:
-        await safe_send(
-            {
-                "type": "protocol_error",
-                "error_code": error_code,
-                "message": message,
-                "retryable": retryable,
-                "session_id": session_id,
-                "turn_id": turn_id,
-            }
-        )
+        payload: dict[str, Any] = {
+            "type": "protocol_error",
+            "error_code": error_code,
+            "message": message,
+            "retryable": retryable,
+            "session_id": session_id,
+            "turn_id": turn_id,
+        }
+        # 多手机归属（v2）：只在请求确实带了 client_submission_id 时回传，
+        # 老客户端/非提交类错误的帧形状保持不变（已有契约测试逐键比对）。
+        if client_submission_id:
+            payload["client_submission_id"] = client_submission_id
+        await safe_send(payload)
 
     async def send_error(
         content: str,
@@ -100,6 +104,7 @@ async def unified_websocket(ws: WebSocket) -> None:
         turn_id: str = "",
         retryable: bool = False,
         terminal: bool = False,
+        client_submission_id: str = "",
     ) -> None:
         await send_protocol_error(
             content,
@@ -107,6 +112,7 @@ async def unified_websocket(ws: WebSocket) -> None:
             session_id=session_id,
             turn_id=turn_id,
             retryable=retryable or terminal,
+            client_submission_id=client_submission_id,
         )
 
     async def send_command_ack(
@@ -204,6 +210,7 @@ async def unified_websocket(ws: WebSocket) -> None:
                 await send_protocol_error(
                     "Command does not match the turn protocol.",
                     error_code="invalid_command",
+                    client_submission_id=str(decoded.get("client_submission_id") or ""),
                 )
                 continue
 
@@ -232,6 +239,7 @@ async def unified_websocket(ws: WebSocket) -> None:
                         str(exc),
                         error_code="no_llm_access",
                         session_id=str(msg.get("session_id") or ""),
+                        client_submission_id=str(msg.get("client_submission_id") or ""),
                     )
                     continue
                 except (RuntimeError, WorkspaceError) as exc:
@@ -240,6 +248,7 @@ async def unified_websocket(ws: WebSocket) -> None:
                         error_code="start_turn_rejected",
                         session_id=str(msg.get("session_id") or ""),
                         terminal=True,
+                        client_submission_id=str(msg.get("client_submission_id") or ""),
                     )
                     continue
                 await subscribe_turn(turn["id"])
@@ -380,7 +389,9 @@ async def unified_websocket(ws: WebSocket) -> None:
                 continue
 
             await send_protocol_error(
-                f"Unknown type: {msg_type}", error_code="unknown_message_type"
+                f"Unknown type: {msg_type}",
+                error_code="unknown_message_type",
+                client_submission_id=str(msg.get("client_submission_id") or ""),
             )
 
     except WebSocketDisconnect:

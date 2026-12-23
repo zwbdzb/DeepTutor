@@ -113,6 +113,7 @@ def test_ws_requires_command_ids_for_retryable_mutations(protocol_client) -> Non
     assert frame["type"] == "protocol_error"
     assert frame["error_code"] == "invalid_command"
     assert frame["protocol_version"] == "2.0"
+    assert "client_submission_id" not in frame
     assert turns.cancelled == []
 
 
@@ -150,6 +151,7 @@ def test_ws_reports_missing_llm_access(protocol_client, monkeypatch, tmp_path, s
                 "content": "Explain photosynthesis",
                 "language": "en",
                 "auto_route": False,
+                "client_submission_id": "sub-no-llm-1",
                 **({"llm_selection": {"profile_id": "p", "model_id": "m"}} if selected else {}),
             }
         )
@@ -161,3 +163,47 @@ def test_ws_reports_missing_llm_access(protocol_client, monkeypatch, tmp_path, s
     assert frame["error_code"] == "no_llm_access"
     assert frame["retryable"] is False
     assert "administrator" in frame["message"]
+    assert frame["client_submission_id"] == "sub-no-llm-1"
+
+
+def test_ws_start_turn_rejected_echoes_client_submission_id(protocol_client, monkeypatch) -> None:
+    client, turns = protocol_client
+
+    async def reject(_payload):
+        raise RuntimeError("Session already has an active turn (ActiveTurnConflict)")
+
+    monkeypatch.setattr(turns, "start_turn", reject, raising=False)
+    with client.websocket_connect("/ws") as socket:
+        socket.send_json(
+            {
+                "type": "start_turn",
+                "protocol_version": "2.0",
+                "content": "Explain photosynthesis",
+                "client_submission_id": "sub-rejected-1",
+            }
+        )
+        frame = socket.receive_json()
+
+    assert frame["type"] == "protocol_error"
+    assert frame["error_code"] == "start_turn_rejected"
+    assert frame["retryable"] is True
+    assert frame["client_submission_id"] == "sub-rejected-1"
+
+
+def test_ws_invalid_command_echoes_client_submission_id(protocol_client) -> None:
+    client, _turns = protocol_client
+    with client.websocket_connect("/ws") as socket:
+        socket.send_json(
+            {
+                "type": "start_turn",
+                "protocol_version": "2.0",
+                "content": "Explain photosynthesis",
+                "client_submission_id": "sub-bad-command-1",
+                "knowledge_bases": "not-a-list",
+            }
+        )
+        frame = socket.receive_json()
+
+    assert frame["type"] == "protocol_error"
+    assert frame["error_code"] == "invalid_command"
+    assert frame["client_submission_id"] == "sub-bad-command-1"
