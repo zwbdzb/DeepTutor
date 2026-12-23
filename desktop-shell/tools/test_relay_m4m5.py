@@ -1407,7 +1407,7 @@ def test_v2_set_remote_enabled_failure_keeps_local_and_maps_errors() -> None:
 
 
 def test_v2_sync_remote_enabled_reports_local_value() -> None:
-    """启动对齐：把本地持久化的开关值原样重报一次。"""
+    """启动对齐：先登记本机设备行，再把本地持久化的开关值原样重报一次。"""
     from desktop.relay import config as relay_config
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -1417,7 +1417,137 @@ def test_v2_sync_remote_enabled_reports_local_value() -> None:
 
         def fake_put(url, token, payload, timeout):
             calls.append((url, payload))
+            if url.endswith("/relay/devices/m_0123456789ab"):
+                return 200, {
+                    "device_id": "m_0123456789ab",
+                    "name": "WIN-TEST",
+                    "platform": "windows",
+                    "retired": ["m_old_identity"],
+                }
             return 200, {"device_id": "m_0123456789ab", "remote_enabled": False}
+
+        svc = PairingService(
+            tickets=StubTickets(),
+            http_base_provider=lambda: "http://relay.test",
+            put=fake_put,
+            root=root,
+            name_provider=lambda: "WIN-TEST",
+            platform_provider=lambda: "windows",
+        )
+        result = svc.sync_remote_enabled()
+        assert result["remote_enabled"] is False
+        assert calls == [
+            ("http://relay.test/relay/devices/m_0123456789ab",
+             {"name": "WIN-TEST", "platform": "windows"}),
+            ("http://relay.test/relay/devices/m_0123456789ab/remote-enabled",
+             {"remote_enabled": False}),
+        ], calls
+
+
+def test_v2_register_device_body_truncation_and_401_retry() -> None:
+    """登记：PUT /relay/devices/{id}，name/platform 按列宽截断；401 换票重试一次。"""
+    calls: list[tuple] = []
+    tickets = StubTickets(("t0", "t1"))
+    state = {"puts": 0}
+
+    def fake_put(url, token, payload, timeout):
+        calls.append((url, token, payload))
+        state["puts"] += 1
+        if state["puts"] == 1:
+            return 401, {"code": "unauthorized"}
+        return 200, {
+            "device_id": "m_0123456789ab",
+            "name": "机" * 128,
+            "platform": "windows",
+            "retired": ["m_old", 123, ""],
+        }
+
+    svc = PairingService(
+        tickets=tickets,
+        http_base_provider=lambda: "http://relay.test/",
+        put=fake_put,
+        root=Path(tempfile.mkdtemp()),
+        name_provider=lambda: "机" * 200,
+        platform_provider=lambda: "windows",
+        timeout=1.5,
+    )
+    result = svc.register_device()
+    assert result == {"device_id": "m_0123456789ab", "retired": ("m_old",)}, result
+    assert len(calls) == 2, calls
+    assert calls[0][0] == "http://relay.test/relay/devices/m_0123456789ab"
+    assert calls[0][1] == "t0" and calls[1][1] == "t1"
+    assert calls[0][2] == {"name": "机" * 128, "platform": "windows"}
+    assert calls[0][2]["name"] == "机" * 128, "name 按 128 字符截断"
+    assert tickets.invalidations == 1
+
+
+def test_v2_report_404_device_not_found_registers_then_retries() -> None:
+    """上报 404 device_not_found ⇒ 自动登记本机后重试一次，最终成功。"""
+    calls: list[tuple] = []
+
+    def fake_put(url, token, payload, timeout):
+        calls.append((url, payload))
+        if url.endswith("/remote-enabled"):
+            if len([c for c in calls if c[0].endswith("/relay/devices/m_0123456789ab")]) == 0:
+                return 404, {"code": "device_not_found"}
+            return 200, {"device_id": "m_0123456789ab", "remote_enabled": True}
+        return 200, {"device_id": "m_0123456789ab", "retired": []}
+
+    svc = PairingService(
+        tickets=StubTickets(),
+        http_base_provider=lambda: "http://relay.test",
+        put=fake_put,
+        root=Path(tempfile.mkdtemp()),
+        name_provider=lambda: "WIN-TEST",
+        platform_provider=lambda: "windows",
+    )
+    result = svc.set_remote_enabled(True)
+    assert result == {"remote_enabled": True, "device_id": "m_0123456789ab"}, result
+    assert [url for url, _ in calls] == [
+        "http://relay.test/relay/devices/m_0123456789ab/remote-enabled",
+        "http://relay.test/relay/devices/m_0123456789ab",
+        "http://relay.test/relay/devices/m_0123456789ab/remote-enabled",
+    ], calls
+
+
+def test_v2_report_404_without_code_does_not_register() -> None:
+    """老版本中继没有登记路由：404 且无 code 时直接按原错误抛出（不误自动登记）。"""
+    calls: list[tuple] = []
+
+    def fake_put(url, token, payload, timeout):
+        calls.append((url, payload))
+        return 404, {}
+
+    svc = PairingService(
+        tickets=StubTickets(),
+        http_base_provider=lambda: "http://relay.test",
+        put=fake_put,
+        root=Path(tempfile.mkdtemp()),
+    )
+    try:
+        svc.set_remote_enabled(True)
+        raise AssertionError("应当抛 PairingError")
+    except PairingAuthError:
+        raise AssertionError("404 不应是鉴权错误")
+    except PairingError as exc:
+        assert exc.status == 404 and exc.code == "", (exc.status, exc.code)
+    assert len(calls) == 1, calls
+
+
+def test_v2_sync_continues_when_register_fails() -> None:
+    """老中继上登记失败只记日志，不阻断启动对齐的开关上报。"""
+    from desktop.relay import config as relay_config
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        relay_config.set_remote_enabled(root, True)
+        calls: list[tuple] = []
+
+        def fake_put(url, token, payload, timeout):
+            calls.append((url, payload))
+            if url.endswith("/relay/devices/m_0123456789ab"):
+                return 404, {}
+            return 200, {"device_id": "m_0123456789ab", "remote_enabled": True}
 
         svc = PairingService(
             tickets=StubTickets(),
@@ -1426,10 +1556,10 @@ def test_v2_sync_remote_enabled_reports_local_value() -> None:
             root=root,
         )
         result = svc.sync_remote_enabled()
-        assert result["remote_enabled"] is False
-        assert calls == [
-            ("http://relay.test/relay/devices/m_0123456789ab/remote-enabled",
-             {"remote_enabled": False})
+        assert result == {"remote_enabled": True, "device_id": "m_0123456789ab"}, result
+        assert [url for url, _ in calls] == [
+            "http://relay.test/relay/devices/m_0123456789ab",
+            "http://relay.test/relay/devices/m_0123456789ab/remote-enabled",
         ], calls
 
 

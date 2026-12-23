@@ -505,8 +505,23 @@ class PairingService:
         return {"remote_enabled": flag, "device_id": device_id}
 
     def sync_remote_enabled(self) -> dict[str, Any]:
-        """把本地开关值重报一次（启动对齐：本地关了而中继还是开的时以本地为准）。"""
+        """把本地开关值重报一次（启动对齐：本地关了而中继还是开的时以本地为准）。
+
+        先登记本机（``PUT /relay/devices/{id}``）再上报开关：v2 下线配对码之后，
+        设备行只由这条登记端点写入；不先登记，开关上报会对着一台「没登记过的机器」拿到
+        404 ``device_not_found``。
+
+        登记失败**不阻断**开关上报：老版本中继没有这条路由（404/405），此时直接上报
+        仍可能成功（行是过去旧配对码流程留下的）；就算上报也 404，``_report_remote_enabled``
+        里还有一次「404 device_not_found → 自动登记后重试」的兜底。
+        """
         flag = self.remote_enabled()
+        try:
+            self.register_device()
+        except PairingError as exc:
+            log.warning(
+                "启动时登记设备失败（继续上报开关）：%s", sanitize_for_log(str(exc), 200)
+            )
         device_id = self._report_remote_enabled(flag)
         log.info(
             "远程连接开关启动对齐 remote_enabled=%s device=%s",
@@ -515,10 +530,94 @@ class PairingService:
         )
         return {"remote_enabled": flag, "device_id": device_id}
 
+    def register_device(self) -> dict[str, Any]:
+        """向中继登记/刷新本机设备行（``PUT /relay/devices/{id}``，v2）。
+
+        <h2>为什么 PC 必须做这件事</h2>
+        v2 下线了配对码申领（``POST /relay/pairing``），而「往 ``relay_device`` 写一行」
+        过去只挂在发码上。不登记的话：手机 ``GET /relay/devices`` 里看不到这台电脑，
+        ``PUT .../remote-enabled`` 也会 404。
+
+        <h2>为什么登记能治好「一台电脑在手机上显示成两台」</h2>
+        ``device_id`` 是 PC 本地 ``relay.json`` 生成的：删掉/重建这个文件，同一台电脑就换了
+        一个新 id。中继在登记「新身份」时会把<b>同账号 + 同名 + 同平台 + 离线</b>的旧身份行
+        退役（吊销旧配对并删行），响应里的 ``retired`` 就是被退役的旧设备 id 列表。
+
+        失败策略与 ``_report_remote_enabled`` 一致：401/403 换票重试一次；其它状态按
+        ``PairingError`` 抛出（5xx/网络错标 ``retryable``）。
+        """
+        http_base = self._http_base_or_raise()
+        name = str(self._name() or "")
+        platform = str(self._platform() or "unknown")
+        body = {"name": name[:NAME_MAX], "platform": platform[:PLATFORM_MAX]}
+        auth_retried = False
+        while True:
+            ticket = self._fresh_ticket()
+            device_id = str(getattr(ticket, "device_id", "") or "").strip() or str(
+                getattr(self._tickets, "device_id", "") or ""
+            ).strip()
+            if not device_id:
+                raise PairingError(
+                    "缺少本机 device_id，无法登记设备", code="missing_device_id"
+                )
+            url = f"{http_base}/relay/devices/{quote(device_id, safe='')}"
+            try:
+                status, data = self._put(url, ticket.access_token, body, self._timeout)
+            except Exception as exc:  # noqa: BLE001  网络/超时/ssl 一律按可重试网络错
+                raise PairingError(
+                    f"登记设备失败：{type(exc).__name__}: {exc}",
+                    code="network_error",
+                    retryable=True,
+                ) from exc
+            if not isinstance(data, dict):
+                data = {}
+
+            if status == 200:
+                raw_retired = data.get("retired")
+                if not isinstance(raw_retired, list):
+                    raw_retired = []
+                retired = tuple(
+                    str(item) for item in raw_retired if isinstance(item, str) and item
+                )
+                registered_id = str(data.get("device_id") or device_id)
+                log.info(
+                    "设备已登记 device=%s name=%s platform=%s 退役同名旧设备=%d",
+                    sanitize_for_log(registered_id, 64),
+                    sanitize_for_log(name, NAME_MAX),
+                    sanitize_for_log(platform, PLATFORM_MAX),
+                    len(retired),
+                )
+                return {"device_id": registered_id, "retired": retired}
+
+            if status in (401, 403):
+                code = str(data.get("code") or ("unauthorized" if status == 401 else "forbidden"))
+                if not auth_retried:
+                    auth_retried = True
+                    self._tickets.invalidate_access()
+                    log.info("登记设备被 %s 拒绝，重新换票后重试一次", status)
+                    continue
+                raise PairingAuthError(
+                    f"登记设备被拒：HTTP {status}（{code}）", status=status, code=code
+                )
+
+            raise PairingError(
+                f"登记设备失败：HTTP {status}",
+                status=status,
+                code=str(data.get("code") or ""),
+                retryable=status in _RETRYABLE_STATUS or status >= 500,
+            )
+
     def _report_remote_enabled(self, enabled: bool) -> str:
-        """带桌面票 PUT 开关；401/403 换票重试一次（与 ``_phone_request`` 同款）。"""
+        """带桌面票 PUT 开关；401/403 换票重试一次（与 ``_phone_request`` 同款）。
+
+        额外兜底：若中继回 404 ``device_not_found``（本机在 ``relay_device`` 里没有行），
+        先 :meth:`register_device` 再重试一次——这是「设备行缺失」唯一的自愈路径。
+        只有 404 且带 ``device_not_found`` 才触发，老版本中继「路由不存在」的 404（无 code）
+        不会误入，仍按原错误抛出。
+        """
         http_base = self._http_base_or_raise()
         auth_retried = False
+        register_retried = False
         while True:
             ticket = self._fresh_ticket()
             device_id = str(getattr(ticket, "device_id", "") or "").strip() or str(
@@ -549,6 +648,17 @@ class PairingService:
                         "上报远程连接开关响应不一致：本地=%s 中继回显=%s", enabled, echoed
                     )
                 return str(data.get("device_id") or device_id)
+
+            if (
+                status == 404
+                and str(data.get("code") or "") == "device_not_found"
+                and not register_retried
+            ):
+                # 本机还没登记过（v2 新设备 / 重建过 relay.json）：先登记再重试一次。
+                register_retried = True
+                log.info("上报远程连接开关被 404 device_not_found 拒绝：先登记本机再重试一次")
+                self.register_device()
+                continue
 
             if status in (401, 403):
                 code = str(data.get("code") or ("unauthorized" if status == 401 else "forbidden"))
