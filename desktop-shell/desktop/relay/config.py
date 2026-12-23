@@ -158,6 +158,36 @@ def _read_roots_config(root: Optional[object] = None) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _write_config(data: dict[str, Any], root: Optional[object] = None) -> None:
+    path = relay_config_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+# --------------------------------------------------------------------------- #
+# v2：允许移动设备远程连接（relay_config.json 的 remote_enabled）
+# --------------------------------------------------------------------------- #
+# 缺键 = True：新装与老配置升级都默认开启（手机「发现设备」不需要用户先做任何事）。
+# 非布尔脏值同样按 True 处理——配置被手改坏不应该把用户锁在门外。
+_REMOTE_ENABLED_KEY = "remote_enabled"
+
+
+def resolve_remote_enabled(root: Optional[object] = None) -> bool:
+    """本地持久化的「允许移动设备远程连接」开关（缺省/脏值一律 True）。"""
+    cfg = _read_roots_config(root)
+    value = cfg.get(_REMOTE_ENABLED_KEY)
+    return value if isinstance(value, bool) else True
+
+
+def set_remote_enabled(root: Optional[object], enabled: bool) -> None:
+    """只写本地配置（原子替换）；是否成功上报中继由 ``PairingService`` 负责。"""
+    cfg = _read_roots_config(root)
+    cfg[_REMOTE_ENABLED_KEY] = bool(enabled)
+    _write_config(cfg, root)
+
+
 def _clean_roots(values: Any) -> list[str]:
     """去空白、去重（按 normcase+abspath 比），保持原顺序。"""
     out: list[str] = []
@@ -253,11 +283,7 @@ class RelayRootStore:
         cfg = _read_roots_config(self._root)
         cfg[_ROOTS_KEY] = entries
         cfg.pop(_LEGACY_ROOTS_KEY, None)  # 迁移：统一写新形态
-        path = relay_config_path(self._root)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(path)
+        _write_config(cfg, self._root)
 
     def known(self) -> list[tuple[str, bool]]:
         """全部候选目录及启用状态（含未勾选的）。"""

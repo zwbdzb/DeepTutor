@@ -337,10 +337,14 @@ class Api:
         }
 
     # -- 手机遥控桥（设置 → 个人 → 手机遥控，前端 web/lib/desktop-relay.ts）-- #
-    # 语义与旧托盘入口一致：申领新码后顺带 ensure_worker；解绑幂等。
-    # 一律返回 dict、不向 JS 抛异常（失败见 _relay_error_payload）。
+    # v2：配对码申领入口已下线，设置页只读写「允许移动设备远程连接」开关；
+    # 解绑幂等。一律返回 dict、不向 JS 抛异常（失败见 _relay_error_payload）。
     def relay_current_pairing_code(self) -> dict:
-        """当前仍未过期的配对码（只读进程内状态，不打网络）。"""
+        """当前仍未过期的配对码（只读进程内状态，不打网络）。
+
+        v2 起配对码入口已下线，恒返回 ``{"ok": True, "code": None}``；保留只读方法
+        是为了滚动升级期间老前端/诊断脚本调用不抛 ``AttributeError``。
+        """
         try:
             code = relay_agent.current_pairing_code()
         except Exception as exc:  # noqa: BLE001  桥接方法不向 JS 抛异常
@@ -348,26 +352,40 @@ class Api:
             return _relay_error_payload(exc)
         return {"ok": True, "code": _relay_code_payload(code) if code is not None else None}
 
-    def relay_request_pairing_code(self) -> dict:
-        """现领一个新配对码（旧码立即失效）；成功后拉起已停止的遥控通道。"""
+    def relay_get_remote_enabled(self) -> dict:
+        """读取「允许移动设备远程连接」开关（只读本地配置，不打网络）。"""
         try:
-            code = relay_agent.request_pairing_code()
+            enabled = bool(relay_agent.get_remote_enabled())
         except Exception as exc:  # noqa: BLE001
-            log.warning("页面申领配对码失败：%s: %s", type(exc).__name__, exc)
+            log.warning("读取远程连接开关失败：%s: %s", type(exc).__name__, exc)
             return _relay_error_payload(exc)
+        return {"ok": True, "remote_enabled": enabled}
+
+    def relay_set_remote_enabled(self, enabled: bool) -> dict:
+        """写「允许移动设备远程连接」开关并上报中继。"""
+        if isinstance(enabled, str):
+            flag = enabled.strip().lower() in ("1", "true", "yes", "on")
+        else:
+            flag = bool(enabled)
         try:
-            relay_agent.ensure_worker()
-        except Exception as exc:  # noqa: BLE001  拉不起来不打扰用户，配对码照常返回
-            log.warning("配对成功后拉起遥控通道失败：%s: %s", type(exc).__name__, exc)
+            result = relay_agent.set_remote_enabled(flag)
+        except Exception as exc:  # noqa: BLE001
+            log.warning(
+                "设置远程连接开关失败 remote_enabled=%s err=%s: %s",
+                flag,
+                type(exc).__name__,
+                exc,
+            )
+            return _relay_error_payload(exc)
         log.info(
-            "设置页已申领配对码 device=%s 剩余 %ds",
-            _sanitize_relay_log(getattr(code, "device_id", "") or "-", 64),
-            max(0, int(code.remaining())),
+            "页面已设置远程连接开关 remote_enabled=%s device=%s",
+            bool(result.get("remote_enabled", flag)),
+            _sanitize_relay_log(str(result.get("device_id") or "-"), 64),
         )
-        return {"ok": True, "code": _relay_code_payload(code)}
+        return {"ok": True, "remote_enabled": bool(result.get("remote_enabled", flag))}
 
     def relay_list_phones(self) -> dict:
-        """本机已配对的手机列表（GET /relay/pairing）。"""
+        """本机已配对的手机列表（GET /relay/pairing；v2 设置页不再暴露）。"""
         try:
             phones = relay_agent.list_paired_phones()
         except Exception as exc:  # noqa: BLE001
@@ -909,6 +927,23 @@ def bootstrap(window, api: Api, auth: AuthManager) -> None:
             )
             if relay_worker is not None:
                 _shared["relay_worker"] = relay_worker
+                # v2 开关对齐：把本地 remote_enabled 重报一次给中继（本地关了而中继
+                # 还是开的时候以本地为准）。放后台线程，网络失败只记日志、不阻塞启动。
+                def _sync_remote_enabled() -> None:
+                    try:
+                        relay_agent.sync_remote_enabled()
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning(
+                            "启动时同步远程连接开关失败（忽略）：%s: %s",
+                            type(exc).__name__,
+                            exc,
+                        )
+
+                threading.Thread(
+                    target=_sync_remote_enabled,
+                    daemon=True,
+                    name="dt-relay-sync-toggle",
+                ).start()
         except Exception:  # noqa: BLE001  遥控起不来不影响应用本体
             log.exception("遥控中继通道启动失败（忽略，继续启动）")
 

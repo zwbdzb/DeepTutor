@@ -237,7 +237,7 @@ class SystemTray:
                     pystray.MenuItem("打开", self._on_open, default=True),
                     pystray.Menu.SEPARATOR,
                     # M3：文件隧道可访问目录（动态子菜单：勾选态每次打开时现读配置）
-                    # 手机遥控管理（配对码 / 已配对手机）已迁到 设置 → 个人 → 手机遥控
+                    # 手机遥控管理已迁到 设置 → 个人 → 手机遥控（v2 起为「允许移动设备远程连接」开关）
                     pystray.MenuItem("可访问目录…", pystray.Menu(self._roots_menu)),
                     pystray.Menu.SEPARATOR,
                     pystray.MenuItem("退出", self.quit),

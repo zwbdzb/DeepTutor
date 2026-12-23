@@ -3,17 +3,18 @@
 对外入口（包外只应调这几个，其余模块是实现细节）：
 
 * :func:`start_worker` / :func:`stop_worker` / :func:`worker_status` — 长连接生命周期
-* :func:`request_pairing_code` / :func:`current_pairing_code` / :func:`pairing_service`
-  — M2 配对码申领（设置 → 个人 → 手机遥控页用）
+* :func:`pairing_service` / :func:`current_pairing_code` — 配对服务（v2 起配对码入口已下线，仅保留只读查询与旧服务引用）
 * :func:`allowed_roots` / :func:`root_store` — M3 文件隧道可访问目录（托盘「可访问目录…」用）
+* :func:`get_remote_enabled` / :func:`set_remote_enabled` / :func:`sync_remote_enabled`
+  — v2「允许移动设备远程连接」开关（设置 → 个人 → 手机遥控页用）
 * :func:`list_paired_phones` / :func:`unpair_phone` — M4 已配对手机列表与按手机解绑
 * :func:`resolve_device_relay` — 地址解析（日志/诊断）
 
 M1 的范围（故意不做的见方案 §7.2）：只有一条链路
     手机 → 中继 → 本机 /ws → 后端跑 turn → stream_event 逐字回流
-M2：申领配对码（带 name/platform）
+M2：申领配对码（v2 起下线：手机免码一键连接，PC 只保留远程连接开关）
 M3：文件隧道（`relay.http.*` 帧，白名单目录 + Range + 列目录）
-M4：设置页「已配对手机」列表 + 解除某台手机的配对
+M4：已配对手机列表 + 解除某台手机的配对（底层保留，设置页不再暴露踢出入口）
 """
 from __future__ import annotations
 
@@ -50,13 +51,15 @@ __all__ = [
     "allowed_roots",
     "current_pairing_code",
     "ensure_worker",
+    "get_remote_enabled",
     "list_paired_phones",
     "pairing_service",
-    "request_pairing_code",
     "resolve_device_relay",
     "root_store",
+    "set_remote_enabled",
     "start_worker",
     "stop_worker",
+    "sync_remote_enabled",
     "unpair_phone",
     "worker_status",
 ]
@@ -216,20 +219,34 @@ def pairing_service(
         return _pairing
 
 
-def request_pairing_code(
-    *,
-    platform_token_provider: Optional[Callable[[], str]] = None,
-) -> PairingCode:
-    """现领一个新配对码（每次点击都打中继，不复用旧码）。失败抛 :class:`PairingError`。"""
-    return pairing_service(platform_token_provider=platform_token_provider).request_code()
-
-
 def current_pairing_code(now: Optional[float] = None) -> Optional[PairingCode]:
-    """当前仍未过期的配对码（没有则 ``None``）。"""
+    """当前仍未过期的配对码（没有则 ``None``）。
+
+    v2 起配对码入口已下线，这里恒为 ``None``；保留只读查询是为了滚动升级期间
+    老前端/诊断脚本调用不抛 ``AttributeError``。
+    """
     service = _pairing
     if service is None:
         return None
     return service.current_code(now)
+
+
+# --------------------------------------------------------------------------- #
+# v2 允许移动设备远程连接（开关）
+# --------------------------------------------------------------------------- #
+def get_remote_enabled() -> bool:
+    """本地「允许移动设备远程连接」开关（缺省 True，不联网）。"""
+    return pairing_service().remote_enabled()
+
+
+def set_remote_enabled(enabled: bool) -> dict[str, Any]:
+    """写本地开关并上报中继；上报失败抛 :class:`PairingError`（本地值不回滚）。"""
+    return pairing_service().set_remote_enabled(bool(enabled))
+
+
+def sync_remote_enabled() -> dict[str, Any]:
+    """启动时把本地开关值重报一次（对齐中继状态）。"""
+    return pairing_service().sync_remote_enabled()
 
 
 # --------------------------------------------------------------------------- #

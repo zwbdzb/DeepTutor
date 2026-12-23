@@ -42,6 +42,7 @@ from .tickets import (
     delete_json as _base_delete_json,
     get_json as _base_get_json,
     post_json as _base_post_json,
+    put_json as _base_put_json,
 )
 
 log = logging.getLogger("dt.relay.pairing")
@@ -175,6 +176,10 @@ class PairingService:
         ] = None,
         get: Optional[Callable[[str, str, float], tuple[int, dict[str, Any]]]] = None,
         delete: Optional[Callable[[str, str, float], tuple[int, dict[str, Any]]]] = None,
+        put: Optional[
+            Callable[[str, str, dict[str, Any], float], tuple[int, dict[str, Any]]]
+        ] = None,
+        root: Optional[object] = None,
         name_provider: Callable[[], str] = machine_name,
         platform_provider: Callable[[], str] = detect_platform,
         clock: Callable[[], float] = time.time,
@@ -189,6 +194,8 @@ class PairingService:
         self._post = post or post_pairing
         self._get = get or _base_get_json
         self._delete = delete or _base_delete_json
+        self._put = put or _base_put_json
+        self._root = root
         self._name = name_provider
         self._platform = platform_provider
         self._clock = clock
@@ -474,3 +481,91 @@ class PairingService:
             result["phones_closed"],
         )
         return result
+
+    # -- v2：允许移动设备远程连接（本地开关 + 上报中继） -------------------- #
+    def remote_enabled(self) -> bool:
+        """本地持久化的「允许移动设备远程连接」开关（缺省 True）。"""
+        return relay_config.resolve_remote_enabled(self._root)
+
+    def set_remote_enabled(self, enabled: bool) -> dict[str, Any]:
+        """写本地配置并上报中继（``PUT /relay/devices/{id}/remote-enabled``）。
+
+        顺序：**先写本地、再上报**——上报失败**不回滚**本地（用户的意图已记下），
+        由 :class:`PairingError` 抛给 UI 提示重试；下次启动 ``sync_remote_enabled``
+        会把本地值重报一次完成对齐。
+        """
+        flag = bool(enabled)
+        relay_config.set_remote_enabled(self._root, flag)
+        device_id = self._report_remote_enabled(flag)
+        log.info(
+            "远程连接开关已写本地并上报 remote_enabled=%s device=%s",
+            flag,
+            sanitize_for_log(device_id, 64),
+        )
+        return {"remote_enabled": flag, "device_id": device_id}
+
+    def sync_remote_enabled(self) -> dict[str, Any]:
+        """把本地开关值重报一次（启动对齐：本地关了而中继还是开的时以本地为准）。"""
+        flag = self.remote_enabled()
+        device_id = self._report_remote_enabled(flag)
+        log.info(
+            "远程连接开关启动对齐 remote_enabled=%s device=%s",
+            flag,
+            sanitize_for_log(device_id, 64),
+        )
+        return {"remote_enabled": flag, "device_id": device_id}
+
+    def _report_remote_enabled(self, enabled: bool) -> str:
+        """带桌面票 PUT 开关；401/403 换票重试一次（与 ``_phone_request`` 同款）。"""
+        http_base = self._http_base_or_raise()
+        auth_retried = False
+        while True:
+            ticket = self._fresh_ticket()
+            device_id = str(getattr(ticket, "device_id", "") or "").strip() or str(
+                getattr(self._tickets, "device_id", "") or ""
+            ).strip()
+            if not device_id:
+                raise PairingError(
+                    "缺少本机 device_id，无法上报远程连接开关", code="missing_device_id"
+                )
+            url = f"{http_base}/relay/devices/{quote(device_id, safe='')}/remote-enabled"
+            try:
+                status, data = self._put(
+                    url, ticket.access_token, {"remote_enabled": enabled}, self._timeout
+                )
+            except Exception as exc:  # noqa: BLE001  网络/超时/ssl 一律按可重试网络错
+                raise PairingError(
+                    f"上报远程连接开关失败：{type(exc).__name__}: {exc}",
+                    code="network_error",
+                    retryable=True,
+                ) from exc
+            if not isinstance(data, dict):
+                data = {}
+
+            if status == 200:
+                echoed = data.get("remote_enabled")
+                if isinstance(echoed, bool) and echoed != enabled:
+                    log.warning(
+                        "上报远程连接开关响应不一致：本地=%s 中继回显=%s", enabled, echoed
+                    )
+                return str(data.get("device_id") or device_id)
+
+            if status in (401, 403):
+                code = str(data.get("code") or ("unauthorized" if status == 401 else "forbidden"))
+                if not auth_retried:
+                    auth_retried = True
+                    self._tickets.invalidate_access()
+                    log.info("上报远程连接开关被 %s 拒绝，重新换票后重试一次", status)
+                    continue
+                raise PairingAuthError(
+                    f"上报远程连接开关被拒：HTTP {status}（{code}）",
+                    status=status,
+                    code=code,
+                )
+
+            raise PairingError(
+                f"上报远程连接开关失败：HTTP {status}",
+                status=status,
+                code=str(data.get("code") or ""),
+                retryable=status in _RETRYABLE_STATUS or status >= 500,
+            )

@@ -693,6 +693,13 @@ def test_m4_07_relay_exports_delegate() -> None:
     assert "PairedPhone" in relay_agent.__all__
     assert "list_paired_phones" in relay_agent.__all__
     assert "unpair_phone" in relay_agent.__all__
+    # v2：配对码申领入口下线，新增远程连接开关导出；只读查询 current_pairing_code 保留
+    for name in ("get_remote_enabled", "set_remote_enabled", "sync_remote_enabled"):
+        assert name in relay_agent.__all__, name
+        assert hasattr(relay_agent, name), name
+    assert "request_pairing_code" not in relay_agent.__all__
+    assert not hasattr(relay_agent, "request_pairing_code")
+    assert "current_pairing_code" in relay_agent.__all__
     assert relay_agent.PairedPhone is PairedPhone
 
     calls: list[tuple] = []
@@ -1231,6 +1238,199 @@ def test_m5_credentials_03_nt_skip_chmod_and_roundtrip() -> None:
         finally:
             credentials_mod.os = orig  # type: ignore[assignment]
         assert fake.chmod_calls == [], f"非 posix 不应调用 chmod：{fake.chmod_calls!r}"
+
+
+# --------------------------------------------------------------------------- #
+# v2：允许移动设备远程连接开关（本地持久化 + 上报中继）
+# --------------------------------------------------------------------------- #
+def test_v2_remote_enabled_default_true_and_persists() -> None:
+    """缺键/缺文件/脏值一律默认开启；只写开关不丢 roots，原子写不留 .tmp。"""
+    from desktop.relay import config as relay_config
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        assert relay_config.resolve_remote_enabled(root) is True
+        assert relay_config.resolve_remote_enabled(Path(tmp) / "missing") is True
+
+        (root / "relay_config.json").write_text(
+            json.dumps({"remote_enabled": "nope"}), encoding="utf-8"
+        )
+        assert relay_config.resolve_remote_enabled(root) is True
+
+        (root / "relay_config.json").write_text(
+            json.dumps({"roots": [{"path": "D:/x", "enabled": True}]}), encoding="utf-8"
+        )
+        relay_config.set_remote_enabled(root, False)
+        data = json.loads((root / "relay_config.json").read_text(encoding="utf-8"))
+        assert data["remote_enabled"] is False, data
+        assert data["roots"][0]["path"] == "D:/x", data
+        assert not (root / "relay_config.json.tmp").exists()
+        assert relay_config.resolve_remote_enabled(root) is False
+
+
+def test_v2_set_remote_enabled_reports_put() -> None:
+    """先写本地再 PUT /relay/devices/{id}/remote-enabled；401 换票重试一次。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        calls: list[tuple] = []
+        tokens = ("t0", "t1")
+        state = {"status": 401, "body": {"code": "unauthorized"}, "puts": 0}
+
+        def fake_put(url, token, payload, timeout):
+            calls.append((url, token, payload, timeout))
+            state["puts"] += 1
+            if state["puts"] == 1:
+                return 401, {"code": "unauthorized"}
+            return 200, {"device_id": "m_0123456789ab", "remote_enabled": payload["remote_enabled"]}
+
+        tickets = StubTickets(tokens)
+        svc = PairingService(
+            tickets=tickets,
+            http_base_provider=lambda: "http://relay.test/",
+            put=fake_put,
+            root=root,
+            timeout=1.5,
+        )
+        assert svc.remote_enabled() is True
+        result = svc.set_remote_enabled(False)
+        assert result == {"remote_enabled": False, "device_id": "m_0123456789ab"}, result
+        assert len(calls) == 2, calls
+        assert calls[0][0] == "http://relay.test/relay/devices/m_0123456789ab/remote-enabled"
+        assert calls[0][1] == "t0" and calls[1][1] == "t1"
+        assert calls[0][2] == {"remote_enabled": False}
+        assert calls[0][3] == 1.5
+        assert tickets.invalidations == 1
+        assert svc.remote_enabled() is False
+        assert relay_config_enabled(root) is False
+
+
+def relay_config_enabled(root: Path) -> bool:
+    from desktop.relay import config as relay_config
+
+    return relay_config.resolve_remote_enabled(root)
+
+
+def test_v2_set_remote_enabled_failure_keeps_local_and_maps_errors() -> None:
+    """上报失败本地不回滚；403 不重试、500 可重试、网络错 network_error。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+
+        # 403 两次 → PairingAuthError（换票重试一次后放弃）
+        calls: list[tuple] = []
+        tickets = StubTickets(("t0", "t1"))
+
+        def put403(url, token, payload, timeout):
+            calls.append((url, token, payload))
+            return 403, {"code": "device_mismatch"}
+
+        svc = PairingService(
+            tickets=tickets,
+            http_base_provider=lambda: "http://relay.test",
+            put=put403,
+            root=root,
+            timeout=1.0,
+        )
+        try:
+            svc.set_remote_enabled(False)
+            raise AssertionError("应当抛 PairingAuthError")
+        except PairingAuthError as exc:
+            assert exc.status == 403 and exc.code == "device_mismatch", (exc.status, exc.code)
+            assert exc.retryable is False
+        assert len(calls) == 2, calls
+        assert tickets.invalidations == 1
+        assert svc.remote_enabled() is False, "上报失败不回滚本地值"
+
+        # 500 → PairingError(retryable=True)
+        def put500(url, token, payload, timeout):
+            return 500, {}
+
+        svc = PairingService(
+            tickets=StubTickets(),
+            http_base_provider=lambda: "http://relay.test",
+            put=put500,
+            root=root,
+            timeout=1.0,
+        )
+        try:
+            svc.set_remote_enabled(True)
+            raise AssertionError("应当抛 PairingError")
+        except PairingAuthError:
+            raise AssertionError("500 不应是鉴权错误")
+        except PairingError as exc:
+            assert exc.status == 500 and exc.retryable is True, (exc.status, exc.retryable)
+
+        # 网络异常 → network_error / retryable
+        def put_net(url, token, payload, timeout):
+            raise OSError("connection reset")
+
+        svc = PairingService(
+            tickets=StubTickets(),
+            http_base_provider=lambda: "http://relay.test",
+            put=put_net,
+            root=root,
+            timeout=1.0,
+        )
+        try:
+            svc.set_remote_enabled(True)
+            raise AssertionError("应当抛 PairingError")
+        except PairingError as exc:
+            assert exc.code == "network_error" and exc.retryable is True, (exc.code, exc.retryable)
+
+        # 地址未配置 → device_relay_unset，零请求
+        calls.clear()
+        svc = PairingService(
+            tickets=StubTickets(),
+            http_base_provider=lambda: "",
+            put=lambda *a: calls.append(a) or (200, {}),
+            root=root,
+        )
+        try:
+            svc.set_remote_enabled(True)
+            raise AssertionError("应当抛 PairingError")
+        except PairingError as exc:
+            assert exc.code == "device_relay_unset", exc.code
+        assert calls == [], calls
+
+        # 缺 device_id → missing_device_id，零请求
+        svc = PairingService(
+            tickets=StubTickets(device_id=""),
+            http_base_provider=lambda: "http://relay.test",
+            put=lambda *a: calls.append(a) or (200, {}),
+            root=root,
+        )
+        try:
+            svc.set_remote_enabled(True)
+            raise AssertionError("应当抛 PairingError")
+        except PairingError as exc:
+            assert exc.code == "missing_device_id", exc.code
+        assert calls == [], calls
+
+
+def test_v2_sync_remote_enabled_reports_local_value() -> None:
+    """启动对齐：把本地持久化的开关值原样重报一次。"""
+    from desktop.relay import config as relay_config
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        relay_config.set_remote_enabled(root, False)
+        calls: list[tuple] = []
+
+        def fake_put(url, token, payload, timeout):
+            calls.append((url, payload))
+            return 200, {"device_id": "m_0123456789ab", "remote_enabled": False}
+
+        svc = PairingService(
+            tickets=StubTickets(),
+            http_base_provider=lambda: "http://relay.test",
+            put=fake_put,
+            root=root,
+        )
+        result = svc.sync_remote_enabled()
+        assert result["remote_enabled"] is False
+        assert calls == [
+            ("http://relay.test/relay/devices/m_0123456789ab/remote-enabled",
+             {"remote_enabled": False})
+        ], calls
 
 
 # --------------------------------------------------------------------------- #

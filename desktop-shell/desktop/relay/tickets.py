@@ -186,6 +186,23 @@ def delete_json(
     return status, body
 
 
+def put_json(
+    url: str,
+    access_token: str,
+    payload: dict[str, Any],
+    timeout: float = relay_config.TICKET_TIMEOUT,
+) -> tuple[int, dict[str, Any]]:
+    """带桌面 access 票 PUT JSON，返回 ``(status, body)``（v2 远程开关上报用）。"""
+    status, body, _ = _request_json(
+        "PUT",
+        url,
+        payload=payload,
+        timeout=timeout,
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
+    return status, body
+
+
 class RelayTicketManager:
     """拿着"平台登录态"换"relay 票"，并对并发调用做单飞。
 

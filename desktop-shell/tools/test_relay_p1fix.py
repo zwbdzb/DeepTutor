@@ -12,7 +12,8 @@
   头帧发送失败（先 False 后 True）不再泵 body、不泄漏。
 * P1-2：STOP（4001/4003/4029）后 ``ensure_worker()`` 重建新 worker 且幂等；
   ``platform_token_provider=None`` 二次调用仍保留已保存 provider；
-  ``relay_request_pairing_code`` 桥接成功路径调用 ``ensure_worker``。
+  v2：``relay_get_remote_enabled`` / ``relay_set_remote_enabled`` 桥接返回结构化结果，
+  ``relay_request_pairing_code`` 已随配对码入口下线。
 * P2：``send_frame`` droppable 语义 + 隧道帧不可丢弃；HEAD 列目录零字节 last:true；
   响应头控制字符清洗；``split_list_query`` 仅 hidden 不剥 query；req.body 有界执行器；
   ``sanitize_for_log`` 滤 C1 与 U+2028/U+2029。
@@ -478,54 +479,52 @@ def test_ensure_worker_keeps_saved_platform_token_provider() -> None:
                 os.environ[relay_config.DEVICE_RELAY_ENV] = saved_env
 
 
-def test_request_pairing_code_bridge_calls_ensure_worker() -> None:
-    """设置页桥接 relay_request_pairing_code 成功路径调用 ensure_worker（异常只 warning 不打断）。"""
+def test_remote_enabled_bridge_get_and_set() -> None:
+    """设置页桥接 relay_get_remote_enabled / relay_set_remote_enabled：返回结构化结果，失败不抛。"""
     from desktop import main as main_mod
 
     api = main_mod.Api.__new__(main_mod.Api)
-    calls = {"ensure": 0}
-    orig_code = relay_agent.request_pairing_code
-    orig_ensure = relay_agent.ensure_worker
-    relay_agent.request_pairing_code = lambda **kw: PairingCode(  # type: ignore[assignment]
-        code="123456", expires_in=300, device_id="m_test", issued_at=time.time()
-    )
-    relay_agent.ensure_worker = lambda: calls.__setitem__("ensure", calls["ensure"] + 1)  # type: ignore[assignment]
+    orig_get = relay_agent.get_remote_enabled
+    orig_set = relay_agent.set_remote_enabled
+    calls: list[bool] = []
     try:
-        res = api.relay_request_pairing_code()
-        assert calls["ensure"] == 1, calls
-        assert res["ok"] is True, res
-        assert res["code"]["code"] == "123456", res
-        assert res["code"]["expires_in"] == 300, res
-        assert res["code"]["remaining"] > 0, res
-        assert res["code"]["device_id"] == "m_test", res
+        relay_agent.get_remote_enabled = lambda: True  # type: ignore[assignment]
+        assert api.relay_get_remote_enabled() == {"ok": True, "remote_enabled": True}
 
-        # ensure_worker 抛异常：只 warning，配对码照常返回
-        def boom():
-            raise RuntimeError("boom")
+        relay_agent.get_remote_enabled = lambda: False  # type: ignore[assignment]
+        assert api.relay_get_remote_enabled() == {"ok": True, "remote_enabled": False}
 
-        relay_agent.ensure_worker = boom  # type: ignore[assignment]
-        with Capture("dt.main") as cap:
-            res2 = api.relay_request_pairing_code()
-        assert res2["ok"] is True, res2
-        assert res2["code"]["code"] == "123456", res2
-        assert "拉起遥控通道失败" in cap.text(), cap.text()
+        def fake_set(enabled: bool):
+            calls.append(enabled)
+            return {"remote_enabled": enabled, "device_id": "m_test"}
 
-        # 申领失败：返回结构化失败 dict，不再拉 worker
-        calls["ensure"] = 0
-        relay_agent.ensure_worker = lambda: calls.__setitem__("ensure", calls["ensure"] + 1)  # type: ignore[assignment]
+        relay_agent.set_remote_enabled = fake_set  # type: ignore[assignment]
+        assert api.relay_set_remote_enabled(False) == {"ok": True, "remote_enabled": False}
+        assert api.relay_set_remote_enabled(True) == {"ok": True, "remote_enabled": True}
+        assert calls == [False, True], calls
 
-        def fail(**kw):
+        # 上报失败：结构化 dict，不向 JS 抛异常（本地值是否回滚由服务层决定）
+        def fail_set(enabled: bool):
             raise PairingAuthError("HTTP 403", status=403, code="forbidden")
 
-        relay_agent.request_pairing_code = fail  # type: ignore[assignment]
-        res3 = api.relay_request_pairing_code()
-        assert res3["ok"] is False, res3
-        assert res3["status"] == 403 and res3["error_code"] == "forbidden", res3
-        assert "HTTP 403" in res3["error"], res3
-        assert calls["ensure"] == 0, calls
+        relay_agent.set_remote_enabled = fail_set  # type: ignore[assignment]
+        res = api.relay_set_remote_enabled(True)
+        assert res["ok"] is False, res
+        assert res["status"] == 403 and res["error_code"] == "forbidden", res
+        assert "HTTP 403" in res["error"], res
+
+        def fail_get():
+            raise RuntimeError("boom")
+
+        relay_agent.get_remote_enabled = fail_get  # type: ignore[assignment]
+        res = api.relay_get_remote_enabled()
+        assert res["ok"] is False and res["error_code"] == "unexpected", res
+
+        # 旧配对码申领桥接已随 v2 下线（老前端误调应直接暴露，而不是悄悄发码）
+        assert not hasattr(api, "relay_request_pairing_code")
     finally:
-        relay_agent.request_pairing_code = orig_code  # type: ignore[assignment]
-        relay_agent.ensure_worker = orig_ensure  # type: ignore[assignment]
+        relay_agent.get_remote_enabled = orig_get  # type: ignore[assignment]
+        relay_agent.set_remote_enabled = orig_set  # type: ignore[assignment]
 
 
 # --------------------------------------------------------------------------- #
