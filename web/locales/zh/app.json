@@ -6745,5 +6745,10 @@
   "Unpairing…": "正在解除配对…",
   "Unpair phone {{name}}?": "解除与 {{name}} 的配对？",
   "The phone will need to enter a new pairing code from this computer before it can connect again.": "手机需要重新输入这台电脑上的新配对码才能再次连接。",
-  "Sent from phone": "来自手机"
+  "Sent from phone": "来自手机",
+  "Allow mobile devices to connect remotely": "允许移动设备远程连接",
+  "When enabled, phones signed in to the same account can connect to this computer.": "开启后，登录同一账号的手机均可连接此电脑。",
+  "Phones signed in to the same account can discover this computer and connect with one tap.": "登录同一账号的手机可以发现此电脑并一键连接。",
+  "Phones cannot connect to this computer right now. Existing phone connections are disconnected; turning this back on lets them connect again without re-pairing.": "手机暂时无法连接此电脑，已连接的手机将被断开；重新开启后无需重新配对即可再次连接。",
+  "Phone remote control is available in the ThinkBuddy desktop app. Open this page there to connect your phone.": "手机遥控仅在 ThinkBuddy 桌面端可用，请在桌面端打开此页面连接手机。"
 }

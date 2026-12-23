@@ -6692,5 +6692,10 @@
   "Unpairing…": "Đang hủy ghép nối…",
   "Unpair phone {{name}}?": "Hủy ghép nối điện thoại {{name}}?",
   "The phone will need to enter a new pairing code from this computer before it can connect again.": "Điện thoại sẽ cần nhập mã ghép đôi mới từ máy tính này trước khi có thể kết nối lại.",
-  "Sent from phone": "Gửi từ điện thoại"
+  "Sent from phone": "Gửi từ điện thoại",
+  "Allow mobile devices to connect remotely": "Cho phép thiết bị di động kết nối từ xa",
+  "When enabled, phones signed in to the same account can connect to this computer.": "Khi bật, điện thoại đăng nhập cùng tài khoản có thể kết nối với máy tính này.",
+  "Phones signed in to the same account can discover this computer and connect with one tap.": "Điện thoại đăng nhập cùng tài khoản có thể tìm thấy máy tính này và kết nối chỉ với một lần chạm.",
+  "Phones cannot connect to this computer right now. Existing phone connections are disconnected; turning this back on lets them connect again without re-pairing.": "Điện thoại hiện không thể kết nối với máy tính này. Các kết nối hiện có sẽ bị ngắt; khi bật lại, chúng có thể kết nối lại mà không cần ghép nối lại.",
+  "Phone remote control is available in the ThinkBuddy desktop app. Open this page there to connect your phone.": "Điều khiển từ xa bằng điện thoại có sẵn trong ứng dụng máy tính ThinkBuddy. Hãy mở trang này trong ứng dụng đó để kết nối điện thoại."
 }

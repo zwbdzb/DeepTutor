@@ -7603,5 +7603,10 @@
   "Unpairing…": "Dissociation…",
   "Unpair phone {{name}}?": "Dissocier le téléphone {{name}} ?",
   "The phone will need to enter a new pairing code from this computer before it can connect again.": "Le téléphone devra saisir un nouveau code d'association depuis cet ordinateur avant de pouvoir se reconnecter.",
-  "Sent from phone": "Envoyé depuis le téléphone"
+  "Sent from phone": "Envoyé depuis le téléphone",
+  "Allow mobile devices to connect remotely": "Autoriser les appareils mobiles à se connecter à distance",
+  "When enabled, phones signed in to the same account can connect to this computer.": "Une fois activé, les téléphones connectés au même compte peuvent se connecter à cet ordinateur.",
+  "Phones signed in to the same account can discover this computer and connect with one tap.": "Les téléphones connectés au même compte peuvent découvrir cet ordinateur et s'y connecter en un geste.",
+  "Phones cannot connect to this computer right now. Existing phone connections are disconnected; turning this back on lets them connect again without re-pairing.": "Les téléphones ne peuvent pas se connecter à cet ordinateur pour le moment. Les connexions existantes sont fermées ; en réactivant cette option, ils pourront se reconnecter sans nouvel appairage.",
+  "Phone remote control is available in the ThinkBuddy desktop app. Open this page there to connect your phone.": "Le contrôle à distance par téléphone est disponible dans l'application de bureau ThinkBuddy. Ouvrez cette page depuis l'application pour connecter votre téléphone."
 }

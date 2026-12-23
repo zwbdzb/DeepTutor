@@ -6698,5 +6698,10 @@
   "Unpairing…": "Wird entkoppelt…",
   "Unpair phone {{name}}?": "Smartphone {{name}} entkoppeln?",
   "The phone will need to enter a new pairing code from this computer before it can connect again.": "Das Smartphone muss einen neuen Pairing-Code von diesem Computer eingeben, bevor es sich wieder verbinden kann.",
-  "Sent from phone": "Vom Smartphone gesendet"
+  "Sent from phone": "Vom Smartphone gesendet",
+  "Allow mobile devices to connect remotely": "Mobile Geräte aus der Ferne verbinden erlauben",
+  "When enabled, phones signed in to the same account can connect to this computer.": "Wenn aktiviert, können Telefone, die mit demselben Konto angemeldet sind, sich mit diesem Computer verbinden.",
+  "Phones signed in to the same account can discover this computer and connect with one tap.": "Telefone, die mit demselben Konto angemeldet sind, finden diesen Computer und verbinden sich mit einem Tippen.",
+  "Phones cannot connect to this computer right now. Existing phone connections are disconnected; turning this back on lets them connect again without re-pairing.": "Telefone können sich derzeit nicht mit diesem Computer verbinden. Bestehende Telefonverbindungen werden getrennt; nach dem erneuten Aktivieren können sie sich ohne erneute Kopplung wieder verbinden.",
+  "Phone remote control is available in the ThinkBuddy desktop app. Open this page there to connect your phone.": "Die Fernsteuerung per Telefon ist in der ThinkBuddy-Desktop-App verfügbar. Öffnen Sie diese Seite dort, um Ihr Telefon zu verbinden."
 }

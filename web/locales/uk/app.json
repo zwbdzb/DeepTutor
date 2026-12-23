@@ -6720,5 +6720,10 @@
   "Unpairing…": "Скасування прив'язки…",
   "Unpair phone {{name}}?": "Скасувати прив'язку телефону {{name}}?",
   "The phone will need to enter a new pairing code from this computer before it can connect again.": "Телефону потрібно буде ввести новий код сполучення з цього комп'ютера, перш ніж він зможе підключитися знову.",
-  "Sent from phone": "Надіслано з телефону"
+  "Sent from phone": "Надіслано з телефону",
+  "Allow mobile devices to connect remotely": "Дозволити мобільним пристроям підключатися віддалено",
+  "When enabled, phones signed in to the same account can connect to this computer.": "Якщо ввімкнено, телефони, що ввійшли в той самий обліковий запис, можуть підключатися до цього комп’ютера.",
+  "Phones signed in to the same account can discover this computer and connect with one tap.": "Телефони, що ввійшли в той самий обліковий запис, можуть знайти цей комп’ютер і підключитися одним дотиком.",
+  "Phones cannot connect to this computer right now. Existing phone connections are disconnected; turning this back on lets them connect again without re-pairing.": "Телефони наразі не можуть підключатися до цього комп’ютера. Наявні з’єднання буде розірвано; після повторного ввімкнення вони зможуть підключитися знову без повторного спарювання.",
+  "Phone remote control is available in the ThinkBuddy desktop app. Open this page there to connect your phone.": "Дистанційне керування з телефону доступне в настільному застосунку ThinkBuddy. Відкрийте цю сторінку в ньому, щоб підключити телефон."
 }

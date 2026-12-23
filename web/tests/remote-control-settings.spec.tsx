@@ -1,5 +1,5 @@
 import React from "react";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import RemoteControlSettingsSection from "@/features/settings/sections/RemoteControlSettingsSection";
@@ -13,46 +13,18 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 
-vi.mock("@/components/common/Modal", () => ({
-  default: ({
-    isOpen,
-    title,
-    children,
-    footer,
-  }: {
-    isOpen: boolean;
-    title?: string;
-    children?: React.ReactNode;
-    footer?: React.ReactNode;
-  }) =>
-    isOpen ? (
-      <div role="dialog" aria-label={title}>
-        <h2>{title}</h2>
-        {children}
-        {footer}
-      </div>
-    ) : null,
-}));
-
 type BridgeApi = {
-  relay_current_pairing_code: ReturnType<typeof vi.fn>;
-  relay_request_pairing_code: ReturnType<typeof vi.fn>;
-  relay_list_phones: ReturnType<typeof vi.fn>;
-  relay_unpair_phone: ReturnType<typeof vi.fn>;
+  relay_get_remote_enabled: ReturnType<typeof vi.fn>;
+  relay_set_remote_enabled: ReturnType<typeof vi.fn>;
 };
 
 function makeBridge(overrides: Partial<BridgeApi> = {}): BridgeApi {
   return {
-    relay_current_pairing_code: vi.fn().mockResolvedValue({ ok: true, code: null }),
-    relay_request_pairing_code: vi.fn(),
-    relay_list_phones: vi.fn().mockResolvedValue({ ok: true, phones: [] }),
-    relay_unpair_phone: vi.fn().mockResolvedValue({
+    relay_get_remote_enabled: vi.fn().mockResolvedValue({ ok: true, remote_enabled: true }),
+    relay_set_remote_enabled: vi.fn().mockImplementation(async (enabled: boolean) => ({
       ok: true,
-      revoked: true,
-      pairs_revoked: 1,
-      families_revoked: 0,
-      phones_closed: 1,
-    }),
+      remote_enabled: enabled,
+    })),
     ...overrides,
   };
 }
@@ -61,18 +33,18 @@ function installBridge(api: BridgeApi) {
   (window as unknown as { pywebview?: { api: BridgeApi } }).pywebview = { api };
 }
 
-const ALICE = {
-  phone_id: "ph-1",
-  phone_label: "Alice 的 iPhone",
-  scopes: ["chat"],
-  created_at: "2026-12-16T02:00:00Z",
-};
-const BOB = {
-  phone_id: "ph-2",
-  phone_label: "",
-  scopes: [],
-  created_at: "",
-};
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+const ON_TEXT =
+  "Phones signed in to the same account can discover this computer and connect with one tap.";
+const OFF_TEXT =
+  "Phones cannot connect to this computer right now. Existing phone connections are disconnected; turning this back on lets them connect again without re-pairing.";
 
 beforeEach(() => {
   delete (window as unknown as { pywebview?: unknown }).pywebview;
@@ -90,195 +62,175 @@ describe("RemoteControlSettingsSection", () => {
       await screen.findByText("Available only in the desktop app"),
     ).toBeTruthy();
     expect(screen.getByText("Remote control")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Get pairing code" })).toBeNull();
+    expect(screen.getByText(/When enabled, phones signed in to the same account/)).toBeTruthy();
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.queryByText("Pairing code")).toBeNull();
   });
 
-  it("无配对码时显示引导，点击获取配对码后展示码与倒计时并可刷新", async () => {
-    const nowMs = Date.now();
-    const api = makeBridge({
-      relay_request_pairing_code: vi
-        .fn()
-        .mockResolvedValueOnce({
-          ok: true,
-          code: {
-            code: "864209",
-            expires_in: 300,
-            remaining: 300,
-            issued_at: nowMs / 1000,
-            expires_at: nowMs / 1000 + 300,
-            device_id: "m_abc",
-          },
-        })
-        .mockResolvedValueOnce({
-          ok: true,
-          code: {
-            code: "123456",
-            expires_in: 300,
-            remaining: 300,
-            issued_at: nowMs / 1000,
-            expires_at: nowMs / 1000 + 300,
-            device_id: "m_abc",
-          },
-        }),
-    });
+  it("默认开启：读取开关并展示 On 与开启说明；页面无配对码/已配对手机/踢出入口", async () => {
+    const api = makeBridge();
     installBridge(api);
     render(<RemoteControlSettingsSection />);
 
-    expect(await screen.findByText("No pairing code yet")).toBeTruthy();
-    const getButton = screen.getByRole("button", { name: "Get pairing code" });
+    const toggle = await screen.findByRole("switch");
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(api.relay_get_remote_enabled).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("On")).toBeTruthy();
+    expect(screen.getByText(ON_TEXT)).toBeTruthy();
+    expect(screen.getByText("Allow mobile devices to connect remotely")).toBeTruthy();
 
-    await act(async () => {
-      fireEvent.click(getButton);
-    });
-    expect(await screen.findByText("864209")).toBeTruthy();
-    expect(screen.getByText(/^Expires in \d+:\d\d$/)).toBeTruthy();
-    expect(api.relay_request_pairing_code).toHaveBeenCalledTimes(1);
-
-    const refreshButton = screen.getByRole("button", { name: "Refresh code" });
-    await act(async () => {
-      fireEvent.click(refreshButton);
-    });
-    expect(await screen.findByText("123456")).toBeTruthy();
-    expect(screen.queryByText("864209")).toBeNull();
-    expect(api.relay_request_pairing_code).toHaveBeenCalledTimes(2);
+    // v2 拍板不做踢出：设置页不出现配对码、已配对手机列表与解绑按钮
+    for (const banned of ["Pairing code", "Paired phones", "Unpair", "Get pairing code"]) {
+      expect(screen.queryByText(banned)).toBeNull();
+    }
   });
 
-  it("过期的配对码显示已过期徽章", async () => {
+  it("读取为关闭时展示 Off 与关闭说明", async () => {
     const api = makeBridge({
-      relay_current_pairing_code: vi.fn().mockResolvedValue({
+      relay_get_remote_enabled: vi.fn().mockResolvedValue({
         ok: true,
-        code: {
-          code: "000111",
-          expires_in: 300,
-          remaining: 0,
-          issued_at: 1000,
-          expires_at: 1300,
-          device_id: "m_abc",
-        },
+        remote_enabled: false,
       }),
     });
     installBridge(api);
     render(<RemoteControlSettingsSection />);
 
-    expect(await screen.findByText("000111")).toBeTruthy();
-    expect(screen.getByText("Expired")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Refresh code" })).toBeTruthy();
+    const toggle = await screen.findByRole("switch");
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByText("Off")).toBeTruthy();
+    expect(screen.getByText(OFF_TEXT)).toBeTruthy();
   });
 
-  it("申领失败时按错误类型显示提示", async () => {
+  it("切换关闭：调用 IPC 并回显关闭态", async () => {
+    const api = makeBridge();
+    installBridge(api);
+    render(<RemoteControlSettingsSection />);
+
+    const toggle = await screen.findByRole("switch");
+    await act(async () => {
+      fireEvent.click(toggle);
+    });
+
+    expect(api.relay_set_remote_enabled).toHaveBeenCalledWith(false);
+    await waitFor(() =>
+      expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("false"),
+    );
+    expect(screen.getByText("Off")).toBeTruthy();
+    expect(screen.getByText(OFF_TEXT)).toBeTruthy();
+  });
+
+  it("切换开启：调用 IPC 并回显开启态", async () => {
     const api = makeBridge({
-      relay_request_pairing_code: vi.fn().mockResolvedValue({
-        ok: false,
-        error: "HTTP 403",
-        error_code: "forbidden",
-        status: 403,
-        retryable: false,
+      relay_get_remote_enabled: vi.fn().mockResolvedValue({
+        ok: true,
+        remote_enabled: false,
       }),
     });
     installBridge(api);
     render(<RemoteControlSettingsSection />);
 
-    const getButton = await screen.findByRole("button", {
-      name: "Get pairing code",
-    });
+    const toggle = await screen.findByRole("switch");
     await act(async () => {
-      fireEvent.click(getButton);
+      fireEvent.click(toggle);
     });
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain(
-      "Your sign-in has expired. Sign in again and try.",
+
+    expect(api.relay_set_remote_enabled).toHaveBeenCalledWith(true);
+    await waitFor(() =>
+      expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("true"),
     );
-    expect(alert.textContent).toContain("HTTP 403");
-    // 失败不产生配对码，按钮仍可重试
-    expect(screen.getByRole("button", { name: "Get pairing code" })).toBeTruthy();
+    expect(screen.getByText("On")).toBeTruthy();
   });
 
-  it("列出已配对手机：未命名手机有兜底名；取消解绑不发请求", async () => {
+  it("保存中：开关禁用并显示保存中提示", async () => {
+    const pending = deferred<{ ok: true; remote_enabled: boolean }>();
     const api = makeBridge({
-      relay_list_phones: vi.fn().mockResolvedValue({ ok: true, phones: [ALICE, BOB] }),
+      relay_set_remote_enabled: vi.fn().mockReturnValue(pending.promise),
     });
     installBridge(api);
     render(<RemoteControlSettingsSection />);
 
-    expect(await screen.findByText("Alice 的 iPhone")).toBeTruthy();
-    expect(screen.getByText("Unnamed phone")).toBeTruthy();
-    expect(screen.getByText("ph-1")).toBeTruthy();
-    expect(screen.getByText("ph-2")).toBeTruthy();
+    const toggle = await screen.findByRole("switch");
+    fireEvent.click(toggle);
 
-    const unpairButtons = screen.getAllByRole("button", { name: "Unpair" });
-    expect(unpairButtons).toHaveLength(2);
-    fireEvent.click(unpairButtons[0]);
-
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("Unpair phone Alice 的 iPhone?")).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByRole("switch")).toBeDisabled();
+      expect(screen.getByRole("status").textContent).toContain("Saving…");
+    });
 
     await act(async () => {
-      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      pending.resolve({ ok: true, remote_enabled: false });
     });
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(api.relay_unpair_phone).not.toHaveBeenCalled();
-    expect(screen.getByText("Alice 的 iPhone")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+    expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("false");
   });
 
-  it("确认解绑后调用桥、从列表移除并显示成功提示", async () => {
+  it("上报中继失败：显示错误提示，并按壳本地真值回显开关（本地已写入则保持新值）", async () => {
     const api = makeBridge({
-      relay_list_phones: vi.fn().mockResolvedValue({ ok: true, phones: [ALICE, BOB] }),
-    });
-    installBridge(api);
-    render(<RemoteControlSettingsSection />);
-
-    expect(await screen.findByText("Alice 的 iPhone")).toBeTruthy();
-    fireEvent.click(screen.getAllByRole("button", { name: "Unpair" })[0]);
-
-    const dialog = await screen.findByRole("dialog");
-    const confirmButtons = within(dialog).getAllByRole("button", { name: "Unpair" });
-    await act(async () => {
-      fireEvent.click(confirmButtons[confirmButtons.length - 1]);
-    });
-
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(api.relay_unpair_phone).toHaveBeenCalledWith("ph-1");
-    expect(screen.queryByText("Alice 的 iPhone")).toBeNull();
-    expect(screen.getByText("ph-2")).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toContain(
-      "Unpaired Alice 的 iPhone",
-    );
-  });
-
-  it("解绑失败时留在弹框内展示错误，列表不变", async () => {
-    const api = makeBridge({
-      relay_list_phones: vi.fn().mockResolvedValue({ ok: true, phones: [ALICE] }),
-      relay_unpair_phone: vi.fn().mockResolvedValue({
+      relay_set_remote_enabled: vi.fn().mockResolvedValue({
         ok: false,
         error: "网络错误：HTTP 500",
         error_code: "unexpected",
         status: 500,
         retryable: true,
       }),
+      // 壳先写本地再上报：上报失败时本地已是 false
+      relay_get_remote_enabled: vi
+        .fn()
+        .mockResolvedValueOnce({ ok: true, remote_enabled: true })
+        .mockResolvedValueOnce({ ok: true, remote_enabled: false }),
     });
     installBridge(api);
     render(<RemoteControlSettingsSection />);
 
-    expect(await screen.findByText("Alice 的 iPhone")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Unpair" }));
-    const dialog = await screen.findByRole("dialog");
-    const confirmButtons = within(dialog).getAllByRole("button", { name: "Unpair" });
+    const toggle = await screen.findByRole("switch");
     await act(async () => {
-      fireEvent.click(confirmButtons[confirmButtons.length - 1]);
+      fireEvent.click(toggle);
     });
 
-    const alert = await within(dialog).findByRole("alert");
+    const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain(
       "The network or service is temporarily unavailable. Try again later.",
     );
     expect(alert.textContent).toContain("网络错误：HTTP 500");
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(screen.getByText("Alice 的 iPhone")).toBeTruthy();
+    expect(api.relay_get_remote_enabled).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByText("Off")).toBeTruthy();
   });
 
-  it("列表加载失败时可重试", async () => {
+  it("上报被拒（403）：提示重新登录，本地未写入时开关回滚到原值", async () => {
     const api = makeBridge({
-      relay_list_phones: vi
+      relay_set_remote_enabled: vi.fn().mockResolvedValue({
+        ok: false,
+        error: "HTTP 403",
+        error_code: "device_mismatch",
+        status: 403,
+        retryable: false,
+      }),
+      // 本地写失败/未生效：真值仍是 true
+      relay_get_remote_enabled: vi
+        .fn()
+        .mockResolvedValue({ ok: true, remote_enabled: true }),
+    });
+    installBridge(api);
+    render(<RemoteControlSettingsSection />);
+
+    const toggle = await screen.findByRole("switch");
+    await act(async () => {
+      fireEvent.click(toggle);
+    });
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(
+      "Your sign-in has expired. Sign in again and try.",
+    );
+    expect(alert.textContent).toContain("HTTP 403");
+    expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText("On")).toBeTruthy();
+  });
+
+  it("初始读取失败：显示错误与重试，重试成功后展示开关", async () => {
+    const api = makeBridge({
+      relay_get_remote_enabled: vi
         .fn()
         .mockResolvedValueOnce({
           ok: false,
@@ -287,17 +239,22 @@ describe("RemoteControlSettingsSection", () => {
           status: 500,
           retryable: true,
         })
-        .mockResolvedValueOnce({ ok: true, phones: [ALICE] }),
+        .mockResolvedValueOnce({ ok: true, remote_enabled: false }),
     });
     installBridge(api);
     render(<RemoteControlSettingsSection />);
 
-    expect(await screen.findByText("Could not load paired phones.")).toBeTruthy();
-    const retry = screen.getByRole("button", { name: "Retry" });
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(
+      "The network or service is temporarily unavailable. Try again later.",
+    );
+    expect(screen.queryByRole("switch")).toBeNull();
+
     await act(async () => {
-      fireEvent.click(retry);
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     });
-    expect(await screen.findByText("Alice 的 iPhone")).toBeTruthy();
-    expect(api.relay_list_phones).toHaveBeenCalledTimes(2);
+    const toggle = await screen.findByRole("switch");
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(api.relay_get_remote_enabled).toHaveBeenCalledTimes(2);
   });
 });
