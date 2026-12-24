@@ -93,6 +93,39 @@ async def test_empty_search_results_verify_connection_but_warn(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_tokengine_model_type_classifies_voice_and_other_services(monkeypatch):
+    install(
+        monkeypatch,
+        Response(
+            payload={
+                "data": [
+                    {"id": "chat", "model_type": 1},
+                    {"id": "untyped", "owned_by": "custom"},
+                    {"id": "asr", "model_type": 6},
+                    {"id": "tts", "model_type": 7},
+                    {"id": "rerank", "model_type": 4},
+                    {"id": "embed", "model_type": 5},
+                ]
+            }
+        ),
+    )
+    result = await provider_probe.probe_provider(
+        "openai", "https://tokengine.example/v1", "key"
+    )
+    by_id = {item["id"]: item for item in result["models"]}
+    assert by_id["asr"] == {"id": "asr", "services": ["stt"]}
+    assert by_id["tts"] == {"id": "tts", "services": ["tts"]}
+    assert by_id["embed"] == {"id": "embed", "services": ["embedding"]}
+    assert by_id["rerank"] == {"id": "rerank", "services": ["rerank"]}
+    assert by_id["chat"] == {"id": "chat", "services": ["llm"]}
+    # A typed listing treats untagged entries as chat, like the desktop catalog.
+    assert by_id["untyped"] == {"id": "untyped", "services": ["llm"]}
+    categories = {item["category"] for item in result["capabilities"]}
+    assert {"llm", "embedding", "stt", "tts"} <= categories
+    assert "rerank" not in categories
+
+
+@pytest.mark.asyncio
 async def test_provider_probe_uses_the_form_search_proxy(monkeypatch):
     from deeptutor.api.routers import settings as router
 

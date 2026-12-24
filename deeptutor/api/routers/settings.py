@@ -391,7 +391,7 @@ def _model_entry_serves_service(entry: dict[str, Any], service: str) -> bool:
         return True
     if service in _FETCH_LLM_SHAPED_SERVICES:
         return mapped == "llm"
-    if service in {"embedding", "imagegen", "videogen"}:
+    if service in {"embedding", "imagegen", "videogen", "tts", "stt"}:
         return mapped == service
     return True
 
@@ -403,7 +403,7 @@ class FetchModelsPayload(BaseModel):
     profile_id: Optional[str] = None
     # Which catalog service the fetched list is rendered into. Decides both
     # the masked-key resolution profile and model_type filtering below.
-    service: Literal["llm", "task", "embedding", "imagegen", "videogen"] = "llm"
+    service: Literal["llm", "task", "embedding", "imagegen", "videogen", "tts", "stt"] = "llm"
     # The profile's API format; decides whether /models takes Anthropic headers.
     api_format: Optional[str] = None
 

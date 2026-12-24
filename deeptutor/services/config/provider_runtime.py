@@ -678,6 +678,12 @@ VIDEOGEN_PROVIDERS: dict[str, GenerationProviderSpec] = {
         adapter="xai",
         default_model="grok-imagine-video-1.5",
     ),
+    "agnes": GenerationProviderSpec(
+        label="Agnes AI",
+        default_api_base="",
+        adapter="agnes",
+        default_model="agnes-video-2.5-flash",
+    ),
     "custom": GenerationProviderSpec(
         label="Async Task (Custom)",
         default_api_base="",
@@ -1379,10 +1385,17 @@ def resolve_tts_runtime_config(
     api_key = _as_str((profile or {}).get("api_key"))
     if not api_key and spec.is_local:
         api_key = "sk-no-key-required"
-    from deeptutor.services.voice.options import voice_model_options
+    from deeptutor.services.voice.options import (
+        QWEN3_TTS_CUSTOMVOICE_DEFAULT_VOICE,
+        is_qwen3_customvoice,
+        voice_model_options,
+    )
 
     options = voice_model_options(provider, "tts", resolved_model)
     voice = _as_str((model or {}).get("voice"))
+    if not voice and is_qwen3_customvoice(resolved_model):
+        # CustomVoice models default to Eric when no voice was stored.
+        voice = QWEN3_TTS_CUSTOMVOICE_DEFAULT_VOICE
     response_format = _as_str((model or {}).get("response_format")) or options["formats"][0]
     raw_speed = (model or {}).get("speed")
     speed = _coerce_optional_float(raw_speed)
@@ -1510,6 +1523,10 @@ def resolve_videogen_runtime_config(
     provider = _canonical_generation_provider(
         _as_str((profile or {}).get("binding")), VIDEOGEN_PROVIDERS
     )
+    if provider == "custom" and resolved_model.lower().startswith("agnes-"):
+        # Tokengine login sync writes the generic "openai" binding for every
+        # video model; Agnes video models need their own adapter.
+        provider = "agnes"
     spec = VIDEOGEN_PROVIDERS[provider]
     api_base = _as_str((profile or {}).get("base_url")) or spec.default_api_base
     api_key = _as_str((profile or {}).get("api_key"))

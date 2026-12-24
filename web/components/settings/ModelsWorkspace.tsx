@@ -83,6 +83,7 @@ export function ModelsWorkspace({
   const rows = flattenModels(draft, services);
   const editorRef = useRef<HTMLDivElement>(null);
   const restoredPage = useRef<string | null>(null);
+  const restoredSearch = useRef<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [newService, setNewService] = useState<ServiceName>(
@@ -107,16 +108,22 @@ export function ModelsWorkspace({
       "",
       `${window.location.pathname}${query ? `?${query}` : ""}`,
     );
+    restoredSearch.current = window.location.search;
   };
   useEffect(() => {
-    if (restoredPage.current === page) return;
-    const params = new URLSearchParams(window.location.search);
+    const search = window.location.search;
+    if (restoredPage.current === page && restoredSearch.current === search) return;
+    const params = new URLSearchParams(search);
+    const filterable = page === "voice" || page === "multimodal";
     if (params.get("add") === "1") {
       setAdding(true);
       const requested = params.get("service") as ServiceName | null;
       const effective =
         requested && services.includes(requested) ? requested : newService;
-      if (requested && services.includes(requested)) setNewService(requested);
+      if (requested && services.includes(requested)) {
+        setNewService(requested);
+        if (filterable) setFilter(requested);
+      }
       const provider = params.get("provider");
       const source = provider
         ? selectable.find((p) => p.id === provider)
@@ -130,10 +137,12 @@ export function ModelsWorkspace({
           (source ? defaultModelFor(source, effective, connectionTargets, providers) : ""),
       );
       restoredPage.current = page;
+      restoredSearch.current = search;
     } else {
       const profileId = params.get("profile");
       if (!profileId) {
         restoredPage.current = page;
+        restoredSearch.current = search;
         return;
       }
       const modelId = params.get("model");
@@ -145,12 +154,23 @@ export function ModelsWorkspace({
         ) || rows.find((r) => r.profile.id === profileId);
       if (match) {
         setSelected(match.key);
+        setAdding(false);
+        if (filterable && filter !== "all" && filter !== match.service)
+          setFilter(match.service);
         restoredPage.current = page;
+        restoredSearch.current = search;
       }
     }
     // Resolve old profile links after the settings payload arrives.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page, draft, providers, connectionTargets]);
+  // Sub-pages pass their own service so the workspace opens on that type.
+  useEffect(() => {
+    if (!initialService || !services.includes(initialService)) return;
+    setNewService(initialService);
+    if (page === "voice" || page === "multimodal") setFilter(initialService);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialService, page]);
   // Apply refused a blank model and named it here, so the owning page opens
   // that row even when the URL stays on the same route.
   useEffect(() => {
@@ -231,8 +251,17 @@ export function ModelsWorkspace({
       ]
     : [];
   const start = () => {
+    const service: ServiceName =
+      filter !== "all" && services.includes(filter as ServiceName)
+        ? (filter as ServiceName)
+        : newService;
     setAdding(true);
     revealDetail();
+    if (service !== newService) {
+      setNewService(service);
+      setNewProvider("");
+      setNewModelId("");
+    }
     const preferred = new URLSearchParams(window.location.search).get(
       "provider",
     );
@@ -243,12 +272,12 @@ export function ModelsWorkspace({
     setNewProvider(source?.id ?? "");
     setNewModelId(
       source
-        ? defaultModelFor(source, newService, connectionTargets, providers)
+        ? defaultModelFor(source, service, connectionTargets, providers)
         : "",
     );
     syncQuery({
       add: "1",
-      service: newService,
+      service,
       provider: source?.id ?? null,
       profile: null,
       model: null,
@@ -362,12 +391,42 @@ export function ModelsWorkspace({
         {t("Only administrators can manage models.")}
       </p>
     );
+  const matchesQuery = (row: (typeof rows)[number]) =>
+    `${row.model?.name || row.profile.display_name || row.profile.name} ${row.model?.model || ""} ${modelProvider(draft, row.service, row.profile, row.model)?.name || ""}`
+      .toLowerCase()
+      .includes(query.toLowerCase());
+  // Changing the model-type filter also moves the detail pane: a row of
+  // another type must not stay open while the rail shows only the chosen one.
+  const changeFilter = (value: string) => {
+    setFilter(value);
+    const inScope = (row: (typeof rows)[number]) =>
+      value === "all" || row.service === value;
+    if (adding) {
+      if (value !== "all" && services.includes(value as ServiceName)) {
+        setNewService(value as ServiceName);
+        setNewProvider("");
+        setNewModelId("");
+        syncQuery({ service: value, provider: null, model: null });
+      }
+      return;
+    }
+    const current = rows.find((r) => r.key === selected);
+    if (current && inScope(current)) return;
+    const next = rows.find((r) => inScope(r) && matchesQuery(r));
+    if (next) selectModel(next.key);
+    else {
+      setSelected(null);
+      syncQuery({
+        add: null,
+        service: null,
+        provider: null,
+        profile: null,
+        model: null,
+      });
+    }
+  };
   const filtered = rows.filter(
-    (row) =>
-      (filter === "all" || row.service === filter) &&
-      `${row.model?.name || row.profile.display_name || row.profile.name} ${row.model?.model || ""} ${modelProvider(draft, row.service, row.profile, row.model)?.name || ""}`
-        .toLowerCase()
-        .includes(query.toLowerCase()),
+    (row) => (filter === "all" || row.service === filter) && matchesQuery(row),
   );
   const addLabel = t(
     page === "search" ? "Add search configuration" : "Add model",
@@ -413,7 +472,7 @@ export function ModelsWorkspace({
                   aria-label={t("Filter model type")}
                   className={`${selectClass} py-1.5 text-[13px]`}
                   value={filter}
-                  onChange={(e) => setFilter(e.target.value)}
+                  onChange={(e) => changeFilter(e.target.value)}
                 >
                   <option value="all">{t("All model types")}</option>
                   {PAGE_SERVICES[page].map((s) => (
@@ -512,6 +571,7 @@ export function ModelsWorkspace({
                 service={newService}
                 onService={(value) => {
                   setNewService(value);
+                  setFilter(value);
                   setNewProvider("");
                   setNewModelId("");
                   syncQuery({ service: value, provider: null, model: null });

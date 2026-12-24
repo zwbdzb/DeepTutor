@@ -138,6 +138,38 @@ async def test_qwen3_customvoice_returns_local_voice_catalog_without_network(mon
 
 
 @pytest.mark.asyncio
+async def test_tokengine_customvoice_alias_returns_the_same_local_voice_catalog(monkeypatch):
+    from deeptutor.services.config.provider_runtime import resolve_tts_runtime_config
+
+    def handler(request):
+        pytest.fail("Qwen3-TTS CustomVoice voice IDs are local model metadata")
+
+    mock_client(monkeypatch, handler)
+    draft = catalog(
+        provider="openai",
+        model="qwen3-tts-12hz-0.6b-customvoice",
+    )
+    result = await discovery.discover_voices(draft, "p", "edited")
+    assert result["status"] == "ready"
+    assert result["scope"] == "custom"
+    assert result["default_voice"] == "Eric"
+    assert [voice["id"] for voice in result["voices"]] == [
+        "Vivian",
+        "Serena",
+        "Uncle_Fu",
+        "Dylan",
+        "Eric",
+        "Ryan",
+        "Aiden",
+        "Ono_Anna",
+        "Sohee",
+    ]
+    assert result["voices"][4]["label"] == "Eric（活泼成都男声，略带沙哑且明亮）"
+    draft["services"]["tts"]["active_model_id"] = "edited"
+    assert resolve_tts_runtime_config(draft).voice == "Eric"
+
+
+@pytest.mark.asyncio
 async def test_dashscope_verifies_each_custom_voice_target_model(monkeypatch):
     import json
 

@@ -20,6 +20,21 @@ def is_qwen_audio_tts(model: str) -> bool:
     return model.startswith("qwen-audio-") and "-tts-" in model
 
 
+# Qwen3-TTS CustomVoice ships its speakers inside the model, so the settings
+# UI lists them from the local catalog instead of a provider endpoint.
+QWEN3_TTS_CUSTOMVOICE_DEFAULT_VOICE = "Eric"
+
+
+def is_qwen3_customvoice(model: str) -> bool:
+    """Match Qwen3-TTS CustomVoice IDs across gateways and size revisions.
+
+    Covers ``Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice`` (DashScope/SiliconFlow)
+    and gateway aliases such as ``qwen3-tts-12hz-0.6b-customvoice`` (Tokengine).
+    """
+    name = str(model or "").strip().rstrip("/").rsplit("/", 1)[-1].lower()
+    return name.startswith("qwen3-tts") and "customvoice" in name
+
+
 ISO_LANGUAGES = choices("zh en ja ko de fr es pt it ru ar id tr hu".split())
 VOLC_LANGUAGES = choices(
     "zh-CN en-US ja-JP id-ID es-MX pt-BR de-DE fr-FR ko-KR fil-PH ms-MY th-TH ar-SA it-IT bn-BD el-GR nl-NL ru-RU tr-TR vi-VN pl-PL ro-RO ne-NP uk-UA yue-CN".split()
