@@ -1,7 +1,8 @@
-"""Phone-remote turns mount the read-only host directory tools and prompt block.
+"""Phone-remote turns mount the host directory tools and prompt block.
 
 The desktop/web surface must stay untouched: only ``client_source="phone"``
-contexts get ``host_list`` / ``host_read`` and the ``host_files`` block.
+contexts get ``host_list`` / ``host_read`` / ``host_send_file`` and the
+``host_files`` block.
 """
 
 from __future__ import annotations
@@ -14,10 +15,14 @@ import pytest
 
 from deeptutor.agents.chat.agentic_pipeline import AgenticChatPipeline
 from deeptutor.agents.loop.prompt_blocks import RUNTIME_BLOCK_NAMES, LoopPromptAssembler
-from deeptutor.core.context import UnifiedContext
+from deeptutor.core.context import (
+    TurnRuntimeContext,
+    UnifiedContext,
+    WorkspaceRuntimeContext,
+)
 from deeptutor.services.host_access import DESKTOP_ROOT_ENV, ROOTS_ENV
 
-HOST_TOOLS = ("host_list", "host_read")
+HOST_TOOLS = ("host_list", "host_read", "host_send_file")
 
 
 @pytest.fixture
@@ -75,6 +80,11 @@ def test_phone_turn_mounts_host_tools_and_prompt_block(
     for root in authorized_roots:
         assert root in host_block.content
     assert "host_list" in host_block.content and "host_read" in host_block.content
+    assert "host_send_file" in host_block.content
+    assert "compress=true" in host_block.content
+    assert "too_large" in host_block.content and "too_large_after_compress" in host_block.content
+    assert "200 MB" in host_block.content and "1 GiB" in host_block.content
+    assert "「文件」页" in host_block.content
     assert "可访问目录…" in host_block.content
     assert "该目录未授权" in host_block.content
     assert "只能看到工作区" in host_block.content
@@ -113,6 +123,9 @@ def test_phone_turn_without_authorized_roots_instructs_unconfigured_wording(
     assert "电脑还没有配置可访问目录" in host_block.content
     assert "可访问目录…" in host_block.content
     assert "当前已授权的目录" not in host_block.content
+    # Sending files needs the same authorization: the copy says so.
+    assert "host_send_file" in host_block.content
+    assert "发送文件都需要先授权" in host_block.content
 
 
 def test_english_phone_block(
@@ -129,6 +142,10 @@ def test_english_phone_block(
     assert authorized_roots[0] in block.content
     assert "Accessible folders" in block.content
     assert "host_list" in block.content
+    assert "host_send_file" in block.content
+    assert "compress=true" in block.content
+    assert "too_large_after_compress" in block.content
+    assert 'the "Files" page' in block.content
 
 
 def test_host_files_block_is_a_runtime_snapshot_not_stable_prefix(
@@ -193,5 +210,35 @@ def test_augment_tool_kwargs_injects_server_owned_language(
     read_kwargs = pipeline._augment_tool_kwargs("host_read", {"path": "/x"}, context)
     assert read_kwargs == {"path": "/x", "_language": "zh"}
 
+    send_kwargs = pipeline._augment_tool_kwargs(
+        "host_send_file", {"path": "/x", "compress": True}, context
+    )
+    assert send_kwargs == {"path": "/x", "compress": True, "_language": "zh"}
+
     other = pipeline._augment_tool_kwargs("host_list", {}, UnifiedContext(metadata={}))
     assert other == {"_language": "zh"}
+
+
+def test_augment_tool_kwargs_binds_send_target_to_the_turn_workspace(
+    monkeypatch: pytest.MonkeyPatch, authorized_roots: list[str]
+) -> None:
+    pipeline = _chat_pipeline(monkeypatch, language="zh")
+    workspace_id = "ws_" + "a" * 32
+    context = UnifiedContext(
+        metadata={"client_source": "phone"},
+        runtime=TurnRuntimeContext(
+            workspace=WorkspaceRuntimeContext(
+                workspace_id=workspace_id,
+                root=str(Path(authorized_roots[0])),
+                output_dir=str(Path(authorized_roots[0]) / "outputs" / "chat" / "s" / "t"),
+            )
+        ),
+    )
+
+    kwargs = pipeline._augment_tool_kwargs("host_send_file", {"path": "/x"}, context)
+    assert kwargs == {"path": "/x", "_language": "zh", "_workspace_id": workspace_id}
+    # The read-only tools stay independent of the workspace binding.
+    assert pipeline._augment_tool_kwargs("host_read", {"path": "/x"}, context) == {
+        "path": "/x",
+        "_language": "zh",
+    }

@@ -1,0 +1,6 @@
+short_description: "把电脑上已授权目录内的文件或文件夹作为附件卡片发到手机（仅手机遥控回合可用）。"
+when_to_use: "用户说「把桌面的 xx 发给我 / 发到手机 / 发个文件 / 压缩后发我 / 打包发我」时使用；所有类型的文件都能发送，不要用 host_read 去读二进制文件。"
+input_format: "`path` — 已授权目录内的绝对路径（文件或文件夹）；可选 `compress`（true 时打包为 .zip，文件夹总是自动打包为 .zip）；可选 `title`、`caption`。"
+guideline: "不确定文件位置时先用 host_list 定位，确认路径后再调用 host_send_file；用户要求压缩或路径是文件夹时传 compress=true。"
+note: "只读主机、不改动原文件；单文件上限 200 MB，超限会返回 too_large（可带 compress=true 重试一次），压缩后仍超限或已压缩格式提示用户到手机「文件」页下载（支持到 1 GiB）。发送成功后简短确认文件名并提示点击下载，不要粘贴绝对路径或内部 URL。未授权路径返回「该目录未授权」。"
+phase: "synthesis"

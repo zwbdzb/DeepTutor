@@ -1,9 +1,12 @@
-"""Read-only access to the computer directories the user authorized.
+"""Access to the computer directories the user authorized for the phone remote.
 
 A phone-remote turn (``client_source == "phone"``) may inspect the files the
 user explicitly made available from the ThinkBuddy desktop tray's
-"可访问目录…" menu. The authorization list is the one the desktop relay file
-tunnel already writes (``desktop-shell/desktop/relay/config.py``):
+"可访问目录…" menu, and send one of them to the phone as a chat attachment
+(``host_send_file``; the packing/copying side lives in
+:mod:`deeptutor.services.host_send`). The authorization list is the one the
+desktop relay file tunnel already writes
+(``desktop-shell/desktop/relay/config.py``):
 
 1. the ``RELAY_ALLOWED_ROOTS`` environment variable (``os.pathsep`` separated);
 2. otherwise ``<desktop root>/relay_config.json``'s ``roots`` entries whose
@@ -39,8 +42,10 @@ _APP_DIR_NAME = "ThinkBuddy"
 #: relay bridge for turns that came from the phone remote.
 PHONE_CLIENT_SOURCE = "phone"
 
-#: The tools that may inspect authorized host directories. Read-only.
-HOST_FILE_TOOL_NAMES: tuple[str, ...] = ("host_list", "host_read")
+#: The tools that may access authorized host directories. They only inspect
+#: the host (list/read) or copy one authorized file/folder into the turn's
+#: workspace for the phone to download; they never modify the host itself.
+HOST_FILE_TOOL_NAMES: tuple[str, ...] = ("host_list", "host_read", "host_send_file")
 
 DEFAULT_LIST_LIMIT = 200
 MAX_LIST_LIMIT = 1000
@@ -51,6 +56,17 @@ DEFAULT_READ_LIMIT = 20_000
 MAX_READ_LIMIT = 100_000
 #: Larger files are refused rather than pulled into memory for the phone turn.
 MAX_READ_BYTES = 5 * 1024 * 1024
+
+#: Workspace-relative folder where ``host_send_file`` drops copies of host
+#: files for the phone's attachment card (served by the file tunnel).
+PHONE_SHARED_DIR = "outputs/phone-shared"
+#: Largest single file / packed archive ``host_send_file`` will put into the
+#: workspace (the phone's attachment card download path).
+MAX_SEND_BYTES = 200 * 1024 * 1024
+#: Folder packing guards so one call on a huge tree cannot run away: raw bytes
+#: read from the folder and the number of archive entries.
+MAX_SEND_ARCHIVE_BYTES = 1024 * 1024 * 1024
+MAX_SEND_ARCHIVE_ENTRIES = 2000
 
 _WIN_DEVICE_RE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$", re.IGNORECASE)
 _WINDOWS_ABS_ROOT_RE = re.compile(r"^[A-Za-z]:[\\/]")
@@ -560,7 +576,11 @@ __all__ = [
     "MAX_LIST_LIMIT",
     "MAX_READ_BYTES",
     "MAX_READ_LIMIT",
+    "MAX_SEND_ARCHIVE_BYTES",
+    "MAX_SEND_ARCHIVE_ENTRIES",
+    "MAX_SEND_BYTES",
     "PHONE_CLIENT_SOURCE",
+    "PHONE_SHARED_DIR",
     "RELAY_CONFIG_FILE",
     "ROOTS_ENV",
     "desktop_root",

@@ -1,0 +1,6 @@
+short_description: "Send a file or folder from an authorized computer directory to the phone as an attachment card (phone remote turns only)."
+when_to_use: "When the phone-remote user asks to send them a file (\"send me that file on the desktop\", \"send it to my phone\", \"zip it and send it\"). Every file type can be sent; do not use host_read on binary files."
+input_format: "`path` — an absolute path inside an authorized directory (file or folder); optional `compress` (true packs it as a .zip; folders are always packed as a .zip); optional `title` and `caption`."
+guideline: "Use host_list first when the location is unknown, then call host_send_file with the confirmed path; pass compress=true when the user asks for a zip or the path is a folder."
+note: "Reads the host without modifying it; the single-file limit is 200 MB and oversized files return too_large (retry once with compress=true if compression could help). If it is still too large after compression, or already a compressed format, tell the user to download it from the phone's \"Files\" page (up to 1 GiB). After success, briefly confirm the filename and that it can be tapped to download; never paste absolute paths or internal URLs. Unauthorized paths return \"该目录未授权\" (directory not authorized)."
+phase: "synthesis"

@@ -1533,8 +1533,15 @@ class AgenticLoopPipeline:
                 "_source_turn_id": str(context.metadata.get("turn_id", "")),
             }
         if tool_name in HOST_FILE_TOOL_NAMES:
-            # Reply/error copy language is server-owned, like workspace tools.
-            return {**args, "_language": self.language}
+            # Reply/error copy language is server-owned. Only host_send_file
+            # writes into the workspace, so only it is bound to the turn's
+            # workspace (the read-only host tools never touch the workspace).
+            kwargs = {**args, "_language": self.language}
+            if tool_name == "host_send_file":
+                runtime_workspace = context.runtime.workspace
+                if runtime_workspace is not None and runtime_workspace.workspace_id:
+                    kwargs["_workspace_id"] = runtime_workspace.workspace_id
+            return kwargs
         runtime_workspace = context.runtime.workspace
         if runtime_workspace is not None:
             task_dir = None

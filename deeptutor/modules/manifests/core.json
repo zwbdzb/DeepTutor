@@ -132,6 +132,10 @@
       "class_path": "deeptutor.tools.host_files:HostReadTool",
       "order": 30
     },
+    "host_send_file": {
+      "class_path": "deeptutor.tools.host_files:HostSendFileTool",
+      "order": 28
+    },
     "exec": {
       "class_path": "deeptutor.tools.exec_tool:ExecTool",
       "order": 31

@@ -1,9 +1,14 @@
-"""Read-only tools for listing and reading the computer's authorized directories.
+"""Tools for reaching the computer's authorized directories from the phone remote.
+
+``host_list`` / ``host_read`` inspect the user-authorized folders read-only;
+``host_send_file`` copies one authorized file/folder into the turn workspace
+(optionally packed as a zip) so the phone gets a downloadable attachment card.
 
 These tools are only mounted on phone-remote turns (``client_source="phone"``,
 see ``AgenticLoopPipeline._compose_enabled_tools``). Authorization comes from
 the desktop tray's "可访问目录…" configuration — see
-:mod:`deeptutor.services.host_access` for the resolution and containment rules.
+:mod:`deeptutor.services.host_access` for the resolution and containment rules
+and :mod:`deeptutor.services.host_send` for the send side.
 """
 
 from __future__ import annotations
@@ -18,15 +23,30 @@ from deeptutor.services.host_access import (
     DEFAULT_READ_LIMIT,
     MAX_LIST_LIMIT,
     MAX_READ_LIMIT,
+    MAX_SEND_BYTES,
     HostAccessError,
     list_authorized_path,
     read_authorized_file,
 )
+from deeptutor.services.host_send import send_authorized_path, workspace_unavailable_message
+from deeptutor.services.workspace import WorkspaceError
 from deeptutor.tools.prompting import load_prompt_hints
+from deeptutor.tools.workspace import _binding
 
 
 def _normalize_language(value: object) -> str:
     return "zh" if str(value or "").strip().lower().startswith("zh") else "en"
+
+
+def _as_bool(value: object) -> bool:
+    """Models sometimes send ``"true"``/``"false"`` strings; ``bool("false")`` is True."""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return str(value).strip().lower() in {"1", "true", "yes", "y", "on"}
 
 
 def _failure(exc: HostAccessError) -> ToolResult:
@@ -199,4 +219,102 @@ class HostReadTool(_PromptHintsMixin, BaseTool):
         return ToolResult(content=content, metadata=metadata)
 
 
-__all__ = ["HostListTool", "HostReadTool"]
+class HostSendFileTool(_PromptHintsMixin, BaseTool):
+    """Send one authorized file/folder to the phone as an attachment card."""
+
+    def get_definition(self) -> ToolDefinition:
+        return ToolDefinition(
+            name="host_send_file",
+            description=(
+                "Send a file or folder from the directories the user has authorized on this "
+                "computer (desktop tray 'Accessible folders…') to the user's phone as a chat "
+                "attachment card. Works for every file type (documents, images, archives, "
+                "audio, video…). Available on phone remote turns only. Pass compress=true to "
+                "pack the file, or a whole folder, as a .zip before sending; files up to "
+                f"{MAX_SEND_BYTES // (1024 * 1024)} MB can be sent, and larger files may fit "
+                "after compression (folders are packed automatically)."
+            ),
+            parameters=[
+                ToolParameter(
+                    name="path",
+                    type="string",
+                    description=(
+                        "Absolute path of the file or folder to send; it must be inside an "
+                        "authorized directory."
+                    ),
+                ),
+                ToolParameter(
+                    name="compress",
+                    type="boolean",
+                    description=(
+                        "Pack as a .zip before sending (default false). Folders are always "
+                        "packed as a .zip, even when compress is false."
+                    ),
+                    required=False,
+                ),
+                ToolParameter(
+                    name="title",
+                    type="string",
+                    description="Optional short title shown on the attachment card.",
+                    required=False,
+                ),
+                ToolParameter(
+                    name="caption",
+                    type="string",
+                    description="Optional caption shown on the attachment card.",
+                    required=False,
+                ),
+            ],
+        )
+
+    async def execute(self, **kwargs: Any) -> ToolResult:
+        language = _normalize_language(kwargs.get("_language"))
+        try:
+            service, binding = _binding(kwargs)
+        except WorkspaceError as exc:
+            return ToolResult(
+                content=workspace_unavailable_message(str(exc), language),
+                success=False,
+                metadata={
+                    "host_error": "workspace_unavailable",
+                    "workspace_error": str(exc),
+                },
+            )
+        try:
+            result = await asyncio.to_thread(
+                send_authorized_path,
+                kwargs.get("path"),
+                service=service,
+                binding=binding,
+                compress=_as_bool(kwargs.get("compress")),
+                title=kwargs.get("title"),
+                caption=kwargs.get("caption"),
+                language=language,
+            )
+        except HostAccessError as exc:
+            return _failure(exc)
+        rows = result["workspace_items"]
+        return ToolResult(
+            content=result["content"],
+            sources=[{"type": "workspace_item", **row} for row in rows],
+            metadata={
+                "workspace_items": rows,
+                "authorized_roots": result["authorized_roots"],
+                "host_send": {
+                    key: result[key]
+                    for key in (
+                        "relative_path",
+                        "filename",
+                        "size_bytes",
+                        "original_name",
+                        "original_size_bytes",
+                        "compressed",
+                        "source_kind",
+                        "archive_entries",
+                    )
+                },
+            },
+        )
+
+
+__all__ = ["HostListTool", "HostReadTool", "HostSendFileTool"]

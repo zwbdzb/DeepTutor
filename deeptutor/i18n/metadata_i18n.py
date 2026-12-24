@@ -86,6 +86,10 @@ _TOOL_DESCRIPTIONS: dict[str, dict[str, str]] = {
         "en": "Read a text file inside an authorized computer directory (read-only, phone remote turns only).",
         "zh": "读取电脑上已授权目录内的文本文件（只读，仅手机遥控回合）。",
     },
+    "host_send_file": {
+        "en": "Send a file or folder from an authorized computer directory to the phone as an attachment card (optional zip; phone remote turns only).",
+        "zh": "把电脑上已授权目录内的文件或文件夹作为附件卡片发到手机（可选打包为 zip；仅手机遥控回合）。",
+    },
 }
 
 
