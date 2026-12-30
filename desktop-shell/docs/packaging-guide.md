@@ -73,8 +73,8 @@ PyInstaller 把 `desktop/main.py` 连同依赖的 Python 库（pywebview 等）�
 ```python
 datas = [
     (assets/icon.ico, "assets"),   # 桌面/快捷方式图标
-    (assets/icon.png, "assets"),   # 托盘图标 / macOS .icns 源
-    (assets/icon_owl.png, "assets"),  # 登录页无外框猫头鹰
+    (assets/icon.png, "assets"),   # 托盘图标
+    (assets/icon_owl.png, "assets"),  # 登录页无外框猫头鹰 / macOS .icns 源
 ]
 runtime_zip = DIST / "runtime.zip"
 if runtime_zip.exists():            # 只有 zip 存在才内嵌
@@ -258,7 +258,8 @@ python3 -m venv .venv
 cd /path/to/DeepTutor
 
 # ⓪ 生成图标（mac spec 引用 assets/icon.icns，仓库无现成文件时才需要）
-ICONSET=/tmp/icon.iconset; SRC=desktop-shell/assets/icon.png; mkdir -p "$ICONSET"
+# mac 图标使用无外框猫头鹰，不带圆角外圈。
+ICONSET=/tmp/icon.iconset; SRC=desktop-shell/assets/icon_owl.png; mkdir -p "$ICONSET"
 for s in 16 32 128 256 512; do
   sips -z $s $s "$SRC" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
   d=$((s*2)); sips -z $d $d "$SRC" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null

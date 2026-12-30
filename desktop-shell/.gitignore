@@ -29,7 +29,7 @@ pip-build-*/
 # PyInstaller / ISCC 历史调试日志
 build/*.log
 
-# mac 图标：由 tools 打包流程从 assets/icon.png 现生成（CI 同样现生成），
+# mac 图标：由 tools 打包流程从 assets/icon_owl.png 现生成（CI 同样现生成），
 # 派生资产不入库（见根 .gitignore "dependency-generated assets" 约定）
 assets/icon.icns
 

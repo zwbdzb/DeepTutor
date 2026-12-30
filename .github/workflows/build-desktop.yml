@@ -337,13 +337,14 @@ jobs:
           path: desktop-shell/build/ThinkBuddyDesktop-mac
           key: pyinstaller-mac-${{ matrix.arch }}
 
-      # 从 icon.png 生成 .icns（macOS 自带 sips + iconutil，无需额外依赖）。
+      # 从无外框猫头鹰 icon_owl.png 生成 .icns（macOS 自带 sips + iconutil，
+      # 无需额外依赖）；macOS 图标不带圆角外框。
       # spec 引用 assets/icon.icns；本地开发可手动跑同样命令生成后签入。
-      - name: Generate .icns from icon.png
+      - name: Generate .icns from icon_owl.png
         run: |
           set -e
           ICONSET=/tmp/icon.iconset
-          SRC=desktop-shell/assets/icon.png
+          SRC=desktop-shell/assets/icon_owl.png
           mkdir -p "$ICONSET"
           sips -z 16 16     "$SRC" --out "$ICONSET/icon_16x16.png"        > /dev/null
           sips -z 32 32     "$SRC" --out "$ICONSET/icon_16x16@2x.png"    > /dev/null
