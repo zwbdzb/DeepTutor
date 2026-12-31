@@ -1,8 +1,9 @@
 """本地回环回调服务器（RFC 8252 loopback redirect）。
 
 监听 127.0.0.1 上的一个端口（默认由系统随机分配），只接受平台 302 到
-``CALLBACK_PATH`` 的回调；校验 state 后把授权码投递给等待方，
-然后返回一张面向用户的"登录成功/失败"页并停止。
+``CALLBACK_PATH`` 的回调；校验 state 后把授权码投递给等待方。
+成功回调会先挂起浏览器响应，待 AuthManager 完成换码、保存凭证并写入配置后
+再返回 302 跳到平台品牌成功页；失败则在本机显示错误页。
 
 健壮性要点：
 * 只响应 ``CALLBACK_PATH``，其余路径（favicon、浏览器预取、端口扫描）一律
@@ -23,6 +24,9 @@ from . import config as cfg
 
 log = logging.getLogger("dt.auth.loopback")
 
+# 浏览器回调请求等待 AuthManager 完成换码/保存的最长时间（秒）。
+RESPONSE_TIMEOUT = 120.0
+
 # 平台错误码 -> 人话（未知码原样展示，不做二次解释）
 ERROR_HINTS = {
     "server_error": "平台内部错误（授权码签发失败）",
@@ -33,6 +37,12 @@ ERROR_HINTS = {
     "access_denied": "您取消了授权",
     "unsupported_response_type": "平台不支持该响应类型",
     "temporarily_unavailable": "平台暂时不可用，请稍后重试",
+    "exchange_failed": "登录失败（令牌交换失败）",
+    "no_token": "登录失败（平台未返回业务令牌）",
+    "session_lost": "登录会话已失效，请重新登录",
+    "login_failed": "登录失败，请返回 ThinkBuddy 重试",
+    "login_timeout": "登录处理超时，请返回 ThinkBuddy 重试",
+    "cancelled": "登录已取消",
 }
 
 # 平台发码失败时最常见的具体原因 -> 给平台同学的排查提示
@@ -115,13 +125,18 @@ class LoopbackServer:
         失败  {"ok": False, "error": str, "error_description": str, "detail": str}
     """
 
-    def __init__(self, expected_state: str, port: int = 0) -> None:
+    def __init__(
+        self, expected_state: str, port: int = 0, success_url: str = ""
+    ) -> None:
         self._expected_state = expected_state
         self._port = int(port)
+        self._success_url = success_url
         self._result: Optional[dict] = None
         self._closed = threading.Event()
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._lock = threading.Lock()
+        self._response_ready = threading.Event()
+        self._response: Optional[tuple[str, str]] = None
 
     # -- http handler ---------------------------------------------------- #
     def _handler(self) -> type:
@@ -140,6 +155,13 @@ class LoopbackServer:
                 self.end_headers()
                 self.wfile.write(payload)
 
+            def _redirect(self, location: str) -> None:
+                self.send_response(302)
+                self.send_header("Location", location)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
             def _no_content(self) -> None:
                 # 非回调路径：静默丢弃，绝不影响本次登录结果
                 self.send_response(204)
@@ -152,7 +174,9 @@ class LoopbackServer:
                 if path != cfg.CALLBACK_PATH.rstrip("/"):
                     self._no_content()
                     return
-                owner._on_callback(self.path, self._respond)
+                owner._on_callback(
+                    self.path, self._respond, self._redirect, self._no_content
+                )
 
             def do_HEAD(self) -> None:  # noqa: N802
                 self._no_content()
@@ -179,14 +203,34 @@ class LoopbackServer:
     def port(self) -> int:
         return self._httpd.server_address[1] if self._httpd else self._port
 
-    def _on_callback(self, path: str, respond) -> None:
+    def _on_callback(
+        self, path: str, respond, redirect, no_content
+    ) -> None:
         with self._lock:
-            if self._closed.is_set():
-                # 已经有结论了（重复回调 / 浏览器重放），保持首个结果
-                log.info("duplicate callback ignored: %s", path)
-                respond(_success_html() if (self._result or {}).get("ok")
-                        else _fail_html("already_handled"), 200)
-                return
+            closed = self._closed.is_set()
+            result = (self._result or {}) if closed else {}
+            response = self._response if closed else None
+        if closed:
+            # 已经有结论了（重复回调 / 浏览器重放），保持首个结果
+            log.info("duplicate callback ignored: %s", path)
+            if result.get("ok"):
+                if response is not None and response[0] == "redirect":
+                    redirect(response[1])
+                else:
+                    no_content()
+            else:
+                respond(
+                    _fail_html(
+                        str(result.get("error") or "already_handled"),
+                        str(
+                            result.get("error_description")
+                            or result.get("detail")
+                            or ""
+                        ),
+                    ),
+                    200,
+                )
+            return
         query = parse_qs(urlparse(path).query)
         code = (query.get("code") or [""])[0]
         state = (query.get("state") or [""])[0]
@@ -223,8 +267,51 @@ class LoopbackServer:
             return
 
         self._finish({"ok": True, "code": code, "state": state})
-        log.info("callback received; code captured")
-        respond(_success_html(), 200)
+        log.info("callback received; code captured; waiting for login completion")
+        if not self._response_ready.wait(RESPONSE_TIMEOUT):
+            log.warning("login completion timed out before responding to browser")
+            respond(
+                _fail_html(
+                    "login_timeout",
+                    "等待登录完成超时，请返回 ThinkBuddy 重试",
+                ),
+                200,
+            )
+            return
+        with self._lock:
+            response = self._response
+        if response is None:
+            response = (
+                "html",
+                _fail_html("login_failed", "登录未完成，请返回 ThinkBuddy 重试"),
+            )
+        kind, payload = response
+        if kind == "redirect":
+            redirect(payload)
+        else:
+            respond(payload, 200)
+
+    def settle(self, result: dict) -> None:
+        """按登录最终结果放行挂起的浏览器回调请求。
+
+        仅在 AuthManager 完成换码并保存凭证后调用：成功返回 302 到平台品牌
+        成功页；失败返回本地错误页。未收到回调（如等待超时）时不做任何事。
+        """
+        with self._lock:
+            if not self._closed.is_set() or self._response_ready.is_set():
+                return
+            if result.get("ok"):
+                if self._success_url:
+                    self._response = ("redirect", self._success_url)
+                else:
+                    self._response = ("html", _success_html())
+            else:
+                reason = str(result.get("error") or "login_failed")
+                detail = str(
+                    result.get("detail") or result.get("error_description") or ""
+                )
+                self._response = ("html", _fail_html(reason, detail))
+            self._response_ready.set()
 
     def _finish(self, result: dict) -> None:
         with self._lock:
@@ -243,6 +330,14 @@ class LoopbackServer:
         }
 
     def stop(self) -> None:
+        with self._lock:
+            if self._closed.is_set() and not self._response_ready.is_set():
+                # 浏览器仍在等成功/失败响应时被停止，释放等待线程。
+                self._response = (
+                    "html",
+                    _fail_html("cancelled", "登录已取消"),
+                )
+                self._response_ready.set()
         httpd, self._httpd = self._httpd, None
         if httpd is not None:
             try:

@@ -249,6 +249,9 @@ LOGIN_TIMEOUT = int(os.environ.get("TOKENGINE_LOGIN_TIMEOUT", "900"))
 # 回调路径（桌面端本地服务），平台回调时必须带上 code + state
 CALLBACK_PATH = "/authorize"
 
+# 登录完成后浏览器最终停留的 Tokengine 品牌成功页（相对 oauth_base 派生）
+LOGIN_SUCCESS_PATH = "/oauth/desktop-success"
+
 # 回环回调监听端口。
 #   0  = 交给操作系统分配随机端口（RFC 8252 对原生应用的推荐做法）
 #   >0 = 固定端口（排查期有用：平台侧日志/抓包里的回调地址稳定可复现）

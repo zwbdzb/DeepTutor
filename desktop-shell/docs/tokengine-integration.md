@@ -37,11 +37,17 @@
   │◀── 拉 userinfo（业务令牌 ai_token / 余额 / 中继域名）───────┤                       │
   │◀── 拉中继 /v1/models（模型名单唯一来源，每项自带 model_type）┤                      │
   ├── 解析域名 + 写 model_catalog + DPAPI 落盘                                          │
+  ├── 确认凭证保存成功后，回环回调返回 302 ────────────────────────────────────────────▶│
+  │                                   │◀── 跳转 /oauth/desktop-success（品牌成功页）     │
   └── 会话主循环放行 → load_url 进入应用（页面载入可用模型）                              │
 
 应用内退出登录（标题栏账号菜单，ADR-004）
   └── 吊销令牌 + 摘除 catalog → load_html 重载登录门控页 → 功能不可用，直到下次登录
 ```
+
+> 浏览器回调在收到授权码后会先挂起，等客户端完成换码、保存凭证并写入配置后，
+> 回环服务才返回 `302 Location: <oauth_base>/oauth/desktop-success`。成功时最终
+> 地址栏停在 Tokengine 品牌成功页；换码/保存失败时仍在本地显示具体错误页，不会跳成功页。
 
 **账号入口怎么通信**：标题栏账号区是窗口 chrome（`desktop/native_menu_backend.py`
 的 `AccountChip` 自绘 + 原生 ContextMenuStrip），点击直接回调 Python（经

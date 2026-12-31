@@ -32,7 +32,10 @@ def login_manager(tmp_path, callback):
 def test_successful_login_reports_even_if_catalog_write_fails(tmp_path, catalog_error):
     on_login = Mock()
     manager, loopback = login_manager(tmp_path, on_login)
-    with patch("desktop.auth.manager.fetch_relay_models", return_value=(["model"], {})), patch(
+    with patch(
+        "desktop.auth.manager.fetch_relay_models",
+        return_value=(["model"], {}, {}),
+    ), patch(
         "desktop.auth.manager.ensure_tokengine_catalog",
         side_effect=OSError("read-only") if catalog_error else None,
     ):
@@ -54,9 +57,9 @@ def test_failed_login_does_not_report(tmp_path):
 def test_reporting_failure_does_not_fail_login(tmp_path):
     on_login = Mock(side_effect=RuntimeError("reporting failed"))
     manager, loopback = login_manager(tmp_path, on_login)
-    with patch("desktop.auth.manager.fetch_relay_models", return_value=([], {})), patch(
-        "desktop.auth.manager.ensure_tokengine_catalog"
-    ):
+    with patch(
+        "desktop.auth.manager.fetch_relay_models", return_value=([], {}, {})
+    ), patch("desktop.auth.manager.ensure_tokengine_catalog"):
         manager._watchdog(loopback, "http://localhost/callback", "machine")
     assert manager._result["ok"] is True
 
@@ -66,9 +69,9 @@ def test_manual_model_refresh_does_not_report_login(tmp_path):
     manager, loopback = login_manager(tmp_path, on_login)
     manager._store.load.side_effect = lambda: {"token": "sk-business", "access_token": "oauth-only"}
     manager._refresh_access_token = Mock(return_value=False)
-    with patch("desktop.auth.manager.fetch_relay_models", return_value=([], {})), patch(
-        "desktop.auth.manager.ensure_tokengine_catalog", return_value=tmp_path
-    ):
+    with patch(
+        "desktop.auth.manager.fetch_relay_models", return_value=([], {}, {})
+    ), patch("desktop.auth.manager.ensure_tokengine_catalog", return_value=tmp_path):
         assert manager.refresh_models()["ok"] is True
     on_login.assert_not_called()
 

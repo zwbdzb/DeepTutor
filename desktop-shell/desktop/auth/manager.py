@@ -56,6 +56,10 @@ class AuthManager:
         )
         # Tokengine 根地址（oauth 侧）：open_platform 与回环派生中继的基准。
         self._oauth_base = self._ep["oauth_base"]
+        # 登录成功后浏览器最终跳回的 Tokengine 品牌成功页。
+        self._login_success_url = (
+            f"{self._oauth_base.rstrip('/')}{cfg.LOGIN_SUCCESS_PATH}"
+        )
         self._fallback_relay = self._ep["relay_base"]
         self._lock = threading.Lock()
 
@@ -391,7 +395,11 @@ class AuthManager:
             self._pending_verifier = verifier
 
             try:
-                loopback = LoopbackServer(state, port=cfg.CALLBACK_PORT)
+                loopback = LoopbackServer(
+                    state,
+                    port=cfg.CALLBACK_PORT,
+                    success_url=self._login_success_url,
+                )
                 port = loopback.start()
             except Exception as exc:  # noqa: BLE001
                 log.exception("loopback start failed")
@@ -431,26 +439,42 @@ class AuthManager:
         self._loopback = None
         self._done.set()
 
+    def _settle_login(
+        self, loopback: LoopbackServer, result: dict[str, Any]
+    ) -> None:
+        """放行浏览器回调响应并发布本次登录的最终结果。
+
+        必须等凭证保存/配置写入结束后再调用：成功时 LoopbackServer 返回
+        302 跳到平台品牌成功页，失败时返回本机错误页。
+        """
+        try:
+            loopback.settle(result)
+        except Exception:  # noqa: BLE001
+            log.exception("settle loopback response failed")
+        try:
+            loopback.stop()
+        except Exception:  # noqa: BLE001
+            log.exception("stop loopback failed")
+        self._finalize(result)
+
     def _watchdog(self, loopback: LoopbackServer, redirect_uri: str, machine_id: str) -> None:
         try:
             cb = loopback.wait(timeout=cfg.LOGIN_TIMEOUT)
         except TimeoutError:
-            self._finalize({
+            self._settle_login(loopback, {
                 "ok": False,
                 "error": "timeout",
                 "message": "登录超时",
                 "detail": "等待平台回调超时，请重新发起登录",
             })
             return
-        finally:
-            loopback.stop()
 
         if not cb.get("ok"):
             # 平台的 error / error_description 一路带到 UI，别再只显示一个 slug
             err = str(cb.get("error") or "callback_failed")
             desc = str(cb.get("error_description") or "")
             log.error("login callback failed: %s / %s", err, desc)
-            self._finalize({
+            self._settle_login(loopback, {
                 "ok": False,
                 "error": err,
                 "message": ERROR_HINTS.get(err, "授权回调失败"),
@@ -460,7 +484,7 @@ class AuthManager:
 
         verifier = self._pending_verifier
         if not verifier:
-            self._finalize({
+            self._settle_login(loopback, {
                 "ok": False, "error": "session_lost",
                 "message": "会话状态丢失", "detail": "请重新发起登录",
             })
@@ -471,7 +495,7 @@ class AuthManager:
                 cb["code"], verifier, redirect_uri=redirect_uri, machine_id=machine_id
             )
         except OAuthError as exc:
-            self._finalize({
+            self._settle_login(loopback, {
                 "ok": False, "error": "exchange_failed",
                 "message": "令牌交换失败", "detail": str(exc),
             })
@@ -494,7 +518,7 @@ class AuthManager:
         # 的 ai_token 字段下发；/oauth/token 只返回标准凭证字段。
         token = str(account.get(cfg.USERINFO_AI_TOKEN_FIELD) or "")
         if not token:
-            self._finalize({
+            self._settle_login(loopback, {
                 "ok": False, "error": "no_token",
                 "message": "平台未返回业务令牌",
                 "detail": "userinfo 缺少 ai_token 字段",
@@ -561,7 +585,7 @@ class AuthManager:
             )
         except Exception as exc:  # noqa: BLE001
             log.exception("write model_catalog failed")
-            self._finalize({
+            self._settle_login(loopback, {
                 "ok": True, "token": token, "models": models or [], "phone": phone,
                 "relay_base": relay_base, "message": "令牌已获取",
                 "warning": f"令牌已获取，但写入 ThinkBuddy 配置失败：{exc}",
@@ -576,7 +600,7 @@ class AuthManager:
         }
         if fetch_warning:
             result["warning"] = fetch_warning
-        self._finalize(result)
+        self._settle_login(loopback, result)
 
     def wait_done(self, timeout: float) -> dict[str, Any]:
         """门控等待登录完成；超时返回当前未完成状态。
