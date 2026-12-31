@@ -27,6 +27,8 @@
      则从中继 `GET /v1/models` 拉取（每项自带 model_type），
      按 model_type 分流写入 ~/ThinkBuddy/data/user/settings/model_catalog.json
      （对话→llm、向量→embedding、图像/视频/语音各归其位），随后自动进入应用
+   → 确认换码和凭证保存成功后，本地回环回调返回 302 到
+     `<oauth_base>/oauth/desktop-success` 品牌成功页（不再停留在 127.0.0.1）
 ```
 
 - **必须登录才能使用**：服务就绪后检查登录态，未登录停在登录页；登录成功自动进入
